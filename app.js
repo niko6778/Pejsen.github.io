@@ -202,6 +202,7 @@ function loadState() {
 }
 function saveNow() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: ' + e.message); }
+  if (typeof CLOUD !== 'undefined' && CLOUD.ready) pushCloud();
 }
 let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 150); }
@@ -1373,6 +1374,148 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') { if (UI.modal) ACT.modalCancel(); else if (UI.imp) ACT.closeImport(); }
 });
 
+// ---------- 8. Deling: fælles database (Firebase) ----------
+// Når siden er logget ind, ligger alle data i Firebase Realtime Database under /roster.
+// Alle der har siden åben får ændringer live. Kun mailadresserne i databasens "Rules" har adgang.
+// localStorage bruges stadig som lokal kopi, så siden åbner hurtigt.
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDEUumla0Beh1GCDEMss6RyS3DV4dCwrl0',
+  authDomain: 'pejsen-63f0d.firebaseapp.com',
+  databaseURL: 'https://pejsen-63f0d-default-rtdb.europe-west1.firebasedatabase.app',
+  projectId: 'pejsen-63f0d',
+  storageBucket: 'pejsen-63f0d.firebasestorage.app',
+  messagingSenderId: '146990349414',
+  appId: '1:146990349414:web:b60a23be77aa8d807fc1a7',
+};
+const CLOUD = {
+  enabled: typeof firebase !== 'undefined', // false hvis Firebase-scripts ikke kunne hentes
+  user: null, ref: null, ready: false, loaded: false,
+  rev: 0, lastJson: null, connected: false, error: '',
+};
+
+function setSyncStatus() {
+  const el = $('sync-status');
+  let text = 'Saved in this browser', cls = 'off';
+  if (CLOUD.enabled && CLOUD.user && CLOUD.ready) {
+    text = CLOUD.connected ? 'Shared · live' : 'Offline · changes saved when back online';
+    cls = CLOUD.connected ? '' : 'warn';
+  } else if (CLOUD.enabled && CLOUD.user) { text = 'Connecting…'; cls = 'warn'; }
+  el.textContent = text;
+  el.className = 'status-dot ' + cls;
+  el.title = CLOUD.user ? `Signed in as ${CLOUD.user.email}` : '';
+  $('signout').hidden = !CLOUD.user;
+}
+
+// Login-skærm
+function renderGate() {
+  const g = $('gate');
+  if (!CLOUD.enabled || (CLOUD.user && !CLOUD.error)) { g.hidden = true; g.innerHTML = ''; return; }
+  g.hidden = false;
+  g.innerHTML = `<div class="dialog gate-box">
+    <div class="logo" style="font-size:28px">⚔</div>
+    <h2>Raid Roster</h2>
+    ${CLOUD.error
+      ? `<p class="error">${esc(CLOUD.error)}</p><div class="actions" style="justify-content:center"><button class="btn" data-act="signOut">Sign out and try another account</button></div>`
+      : `<p class="muted">Sign in with your Google account to see and edit the shared roster.</p>
+         <div class="actions" style="justify-content:center"><button class="btn primary" data-act="signIn">Sign in with Google</button></div>`}
+  </div>`;
+}
+
+// Gem hele tilstanden i databasen. Afvises hvis en anden har gemt imellemtiden (så overskriver vi ikke deres ændring).
+function pushCloud() {
+  const json = JSON.stringify(S);
+  if (json === CLOUD.lastJson) return;
+  const base = CLOUD.rev;
+  CLOUD.ref.transaction(cur => {
+    if (cur && (cur.rev || 0) !== base) return; // en anden har gemt: afbryd
+    return { json, rev: base + 1, by: CLOUD.user.email, at: firebase.database.ServerValue.TIMESTAMP };
+  }, (err, committed, snap) => {
+    if (err) { toast('Could not save to the shared roster: ' + err.message); return; }
+    if (!committed) {
+      toast('Someone else saved at the same time. Their version is shown now – please redo your last change.');
+      applyRemote(snap.val(), true);
+      return;
+    }
+    CLOUD.rev = base + 1;
+    CLOUD.lastJson = json;
+  }, false);
+}
+
+// Tegn kun siden igen, når man ikke er midt i at skrive i et felt
+function safeRender() {
+  const a = document.activeElement;
+  if (a && $('view').contains(a) && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /text|number|date/.test(a.type)))) {
+    if (!UI.pendingRender) {
+      UI.pendingRender = true;
+      a.addEventListener('blur', () => { UI.pendingRender = false; render(); }, { once: true });
+    }
+    return;
+  }
+  render();
+}
+
+// Data fra databasen (fra en anden officer, eller første gang siden åbnes)
+function applyRemote(v, force) {
+  if (!v) return;
+  CLOUD.rev = v.rev || 0;
+  CLOUD.lastJson = v.json;
+  if (!force && v.json === JSON.stringify(S)) return;
+  S = normalize(JSON.parse(v.json));
+  for (const w of Object.values(S.weeks)) syncWeek(w);
+  UI.snap = JSON.stringify(S);
+  UI.undo = []; // Fortryd må ikke rulle en andens ændring tilbage
+  try { localStorage.setItem(STORE_KEY, UI.snap); } catch (e) { /* ignorer */ }
+  if (CLOUD.loaded && v.by && CLOUD.user && v.by !== CLOUD.user.email) toast(`Updated by ${v.by.split('@')[0]}`);
+  safeRender();
+}
+
+function startCloud() {
+  if (!CLOUD.enabled) { setSyncStatus(); return; }
+  try { firebase.initializeApp(FIREBASE_CONFIG); } catch (e) { CLOUD.enabled = false; setSyncStatus(); return; }
+  renderGate();
+  firebase.database().ref('.info/connected').on('value', s => { CLOUD.connected = !!s.val(); setSyncStatus(); });
+  firebase.auth().onAuthStateChanged(user => {
+    if (CLOUD.ref) { CLOUD.ref.off(); CLOUD.ref = null; }
+    CLOUD.user = user; CLOUD.ready = false; CLOUD.loaded = false; CLOUD.error = '';
+    setSyncStatus(); renderGate();
+    if (!user) return;
+    CLOUD.ref = firebase.database().ref('roster');
+    CLOUD.ref.on('value', snap => {
+      const v = snap.val();
+      if (!CLOUD.loaded) {
+        CLOUD.loaded = true;
+        CLOUD.ready = true;
+        if (!v) {
+          // Databasen er tom: flyt data fra denne browser derop
+          log(`Moved the data from ${user.email}'s browser to the shared roster`);
+          UI.snap = JSON.stringify(S);
+          pushCloud();
+          render();
+        } else if (v.json !== JSON.stringify(S)) {
+          // Gem browserens egne data som reserve, før de fælles data vises
+          try { if (!localStorage.getItem(STORE_KEY + '.before-shared')) localStorage.setItem(STORE_KEY + '.before-shared', JSON.stringify(S)); } catch (e) { /* ignorer */ }
+          applyRemote(v, true);
+        } else { CLOUD.rev = v.rev || 0; CLOUD.lastJson = v.json; }
+        setSyncStatus();
+        return;
+      }
+      if (v && v.rev !== CLOUD.rev) applyRemote(v);
+    }, err => {
+      CLOUD.error = /permission/i.test(err.message)
+        ? `${user.email} does not have access to this roster. Ask the guild officer to add your Google account.`
+        : 'Could not connect to the shared roster: ' + err.message;
+      CLOUD.ready = false;
+      setSyncStatus(); renderGate();
+    });
+  });
+}
+
+ACT.signIn = async () => {
+  try { await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider()); }
+  catch (e) { if (!/popup-closed|cancelled/.test(e.code || '')) toast('Sign-in failed: ' + e.message); }
+};
+ACT.signOut = () => { firebase.auth().signOut(); };
+
 // Tema
 (function initTheme() {
   let t = null;
@@ -1381,3 +1524,4 @@ document.addEventListener('keydown', e => {
 })();
 
 render();
+startCloud();

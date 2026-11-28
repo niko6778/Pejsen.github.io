@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raid Roster</title>
   <!-- ?v=… tvinger browseren til at hente den nye version. Tæl tallet op ved hver opdatering. -->
-  <link rel="stylesheet" href="style.css?v=2">
+  <link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
   <!-- Topbar: navn + faner. Selve indholdet tegnes af app.js i <main id="view"> -->
@@ -24,7 +24,8 @@
         <button data-act="tab" data-tab="settings">Settings</button>
       </nav>
       <div class="top-right">
-        <span class="status-dot">Saved in this browser</span>
+        <span class="status-dot" id="sync-status">Saved in this browser</span>
+        <button class="btn small ghost" id="signout" data-act="signOut" hidden>Sign out</button>
         <button class="icon-btn" id="theme-btn" data-act="theme" title="Switch light/dark theme">☀</button>
       </div>
     </div>
@@ -32,11 +33,17 @@
 
   <main id="view"></main>
 
+  <!-- Login-skærm (vises når siden er delt via Firebase og man ikke er logget ind) -->
+  <div id="gate" class="overlay gate" hidden></div>
   <!-- Pop-up vinduer (fx Raid-Helper import) -->
   <div id="dialog" class="overlay" hidden></div>
   <!-- Små beskeder nederst på skærmen -->
   <div id="toast" class="toast" hidden></div>
 
-  <script src="app.js?v=2"></script>
+  <!-- Firebase: fælles database + Google-login. Virker siden uden dem, gemmes alt kun i browseren. -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>
