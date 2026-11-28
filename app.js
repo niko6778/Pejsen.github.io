@@ -704,7 +704,7 @@ function planSection(wid, w) {
     </button>`;
   return `<section class="card">
     <h3>Plan the week</h3>
-    <p class="small muted" style="margin:4px 0 12px">Choose which raids you clear on which day this week. Switching moves the raids to the other day and uses that day's signups.</p>
+    <p class="small muted" style="margin:4px 0 12px">Choose which raids you clear on which day this week. Switching moves the raids to the other day and their Raid-Helper signups go with them.</p>
     <div class="plan-opts">
       ${option(names(a.date), names(b.date), true)}
       ${option(names(b.date), names(a.date), false)}
@@ -1423,11 +1423,14 @@ const ACT = {
     const w = S.weeks[wid];
     const [a, b] = w.days.filter(d => w.raids.some(r => r.date === d.date)).map(d => d.date);
     const hasRoster = w.raids.some(r => r.roster.length);
-    if (hasRoster && !await ask('Switch the days? The rosters you already made are kept, but players who did not sign up for the new day are marked in red.', 'Switch')) return;
+    if (hasRoster && !await ask('Switch the days? The raids keep their rosters and their Raid-Helper signups.', 'Switch')) return;
     for (const r of w.raids) {
       if (r.date === a) r.date = b;
       else if (r.date === b) r.date = a;
     }
+    // Tilmeldingerne følger raidet: byt også de importerede events mellem de to dage
+    const da = w.days.find(x => x.date === a), db = w.days.find(x => x.date === b);
+    for (const k of ['signups', 'eventId', 'eventTitle', 'importedAt', 'overrides']) [da[k], db[k]] = [db[k], da[k]];
     const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
     commit(`${weekLabel(wid)}: ${names(a)} on ${fmtDay(a)}, ${names(b)} on ${fmtDay(b)}`);
   },
