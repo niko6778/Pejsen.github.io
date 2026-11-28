@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="da">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,18 +9,24 @@
 <body>
   <!-- Topbar: navn + faner. Selve indholdet tegnes af app.js i <main id="view"> -->
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">⚔</span>
-      <span id="team-name">Raid Roster</span>
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="logo">⚔</span>
+        <span>Raid Roster</span>
+        <span class="sub" id="team-name"></span>
+      </div>
+      <nav class="tabs" id="tabs">
+        <button data-act="tab" data-tab="week">Week</button>
+        <button data-act="tab" data-tab="players">Players</button>
+        <button data-act="tab" data-tab="attendance">Attendance</button>
+        <button data-act="tab" data-tab="log">Log</button>
+        <button data-act="tab" data-tab="settings">Settings</button>
+      </nav>
+      <div class="top-right">
+        <span class="status-dot">Saved in this browser</span>
+        <button class="icon-btn" id="theme-btn" data-act="theme" title="Switch light/dark theme">☀</button>
+      </div>
     </div>
-    <nav class="tabs" id="tabs">
-      <button data-act="tab" data-tab="week">Uge</button>
-      <button data-act="tab" data-tab="players">Spillere</button>
-      <button data-act="tab" data-tab="attendance">Fremmøde</button>
-      <button data-act="tab" data-tab="log">Log</button>
-      <button data-act="tab" data-tab="settings">Indstillinger</button>
-    </nav>
-    <button class="icon-btn" id="theme-btn" data-act="theme" title="Skift lyst/mørkt tema">☾</button>
   </header>
 
   <main id="view"></main>

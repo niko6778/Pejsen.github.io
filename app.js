@@ -35,7 +35,17 @@ const CLASS_COLOR = {
   Priest: '#D9D9D9', Mage: '#3FC7EB', Warlock: '#8788EE', Shaman: '#0070DD',
 };
 const ROLES = ['Tank', 'Healer', 'Melee', 'Ranged'];
-const ROLE_DA = { Tank: 'Tanks', Healer: 'Healers', Melee: 'Melee', Ranged: 'Ranged' };
+const ROLE_LABEL = { Tank: 'Tanks', Healer: 'Healers', Melee: 'Melee', Ranged: 'Ranged' };
+// Små ikoner for hver rolle: skjold, kors, sværd og sigtekorn
+const ROLE_ICON = {
+  Tank: '<svg viewBox="0 0 16 16"><path d="M8 1l6 2.2v4.6c0 3.4-2.5 6-6 7.2-3.5-1.2-6-3.8-6-7.2V3.2z"/></svg>',
+  Healer: '<svg viewBox="0 0 16 16"><path d="M6 1.5h4v4.5h4.5v4H10v4.5H6V10H1.5V6H6z"/></svg>',
+  Melee: '<svg viewBox="0 0 16 16"><path d="M14.5 1.5l-.6 3.2-6.6 6.6 1.4 1.4-1.2 1.2-1.6-1.6-2.3 2.3-1.3-1.3 2.3-2.3-1.6-1.6 1.2-1.2 1.4 1.4 6.6-6.6z"/></svg>',
+  Ranged: '<svg viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1zm0 2.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zM8 6a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/></svg>',
+};
+const ROLE_ONE = { Tank: 'Tank', Healer: 'Healer', Melee: 'Melee DPS', Ranged: 'Ranged DPS' };
+// Rolle-ikon (evt. med tekst). Rollens farve styres i style.css (.role-tank osv.)
+const roleIcon = (role, text = '') => `<span class="role role-${role.toLowerCase()}" title="${ROLE_ONE[role]}">${ROLE_ICON[role]}${text ? `<span>${text}</span>` : ''}</span>`;
 const SPEC_SHORT = {
   Protection: 'Prot', Retribution: 'Ret', Restoration: 'Resto', Enhancement: 'Enh', Elemental: 'Ele',
   Beastmastery: 'BM', Marksmanship: 'MM', Survival: 'Surv', Affliction: 'Affli', Demonology: 'Demo',
@@ -49,19 +59,19 @@ for (const [c, specs] of Object.entries(CLASSES)) for (const s of Object.keys(sp
 
 // Tilmeldings-status fra Raid-Helper. "score" bruges af auto-fyld.
 const STATUS = {
-  yes:       { label: 'Tilmeldt',    score: 100 },
-  late:      { label: 'Kommer sent', score: 60 },
-  tentative: { label: 'Måske',       score: 40 },
-  bench:     { label: 'Vil gerne på bænk', score: 10 },
-  absence:   { label: 'Afbud',       score: -1 },
+  yes:       { label: 'Signed up',   score: 100 },
+  late:      { label: 'Late',        score: 60 },
+  tentative: { label: 'Tentative',   score: 40 },
+  bench:     { label: 'Bench',       score: 10 },
+  absence:   { label: 'Absent',      score: -1 },
 };
 const STATUS_ORDER = ['yes', 'late', 'tentative', 'bench', 'absence'];
-const DAYS = ['Søndag', 'Mandag', 'Tirsdag', 'Onsdag', 'Torsdag', 'Fredag', 'Lørdag'];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  teamName: 'Min guild',
+  teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   // Raid-skabeloner. "lockout": raids med samme lockout kan en spiller kun være i én af pr. uge.
   raids: [
@@ -72,7 +82,7 @@ const DEFAULT_SETTINGS = {
   // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller.
   buffs: [
     { label: 'Kings / Salvation',      cls: 'Paladin', specs: [], min: 1 },
-    { label: '2. Paladin',             cls: 'Paladin', specs: [], min: 2 },
+    { label: '2nd Paladin',            cls: 'Paladin', specs: [], min: 2 },
     { label: 'Windfury Totem',         cls: 'Shaman',  specs: [], min: 1 },
     { label: 'Fortitude',              cls: 'Priest',  specs: [], min: 1 },
     { label: 'Arcane Intellect',       cls: 'Mage',    specs: [], min: 1 },
@@ -98,8 +108,8 @@ const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDat
 const parseIso = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); };
 const addDays = (s, n) => { const d = parseIso(s); d.setDate(d.getDate() + n); return isoDate(d); };
 const today = () => isoDate(new Date());
-const fmtDay = s => parseIso(s).toLocaleDateString('da-DK', { weekday: 'short', day: 'numeric', month: 'short' });
-const fmtShort = s => parseIso(s).toLocaleDateString('da-DK', { day: 'numeric', month: 'short' });
+const fmtDay = s => parseIso(s).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtShort = s => parseIso(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 // Ugens id = datoen for reset-dagen der starter raid-ugen
 function resetOf(s) {
   const d = parseIso(s);
@@ -112,7 +122,7 @@ function isoWeek(s) {
   const jan4 = new Date(d.getFullYear(), 0, 4, 12);
   return 1 + Math.round(((d - jan4) / 864e5 - 3 + ((jan4.getDay() + 6) % 7)) / 7);
 }
-const weekLabel = wid => `Uge ${isoWeek(wid)}`;
+const weekLabel = wid => `Week ${isoWeek(wid)}`;
 const weekSpan = wid => `${fmtShort(wid)} – ${fmtShort(addDays(wid, 6))}`;
 
 const roleOf = (c, s) => (CLASSES[c] && CLASSES[c][s]) || 'Ranged';
@@ -132,18 +142,66 @@ function guessChar(name) {
 // --- Gem og hent ---
 function normalize(s) {
   s = s || {};
-  return {
+  const out = {
     settings: { ...clone(DEFAULT_SETTINGS), ...(s.settings || {}) },
     players: s.players || {},
     weeks: s.weeks || {},
     log: s.log || [],
   };
+  // Ældre data: byg raid-dage ud fra raidenes datoer
+  for (const w of Object.values(out.weeks)) {
+    if (!w.days) {
+      w.days = [];
+      for (const r of w.raids) {
+        if (w.days.some(d => d.date === r.date)) continue;
+        w.days.push({ date: r.date, signups: r.signups || [], eventId: r.eventId || '', eventTitle: r.eventTitle || '', importedAt: null, overrides: {} });
+      }
+    }
+    for (const d of w.days) d.overrides = d.overrides || {};
+    w.notes = w.notes || '';
+    w.final = !!w.final;
+    w.posted = !!w.posted;
+  }
+  return out;
+}
+
+// Tilmeldinger for en raid-dag, inkl. de ændringer officerer har lavet i Availability
+function daySignups(day) {
+  const list = clone(day.signups || []);
+  for (const [pid, st] of Object.entries(day.overrides || {})) {
+    const i = list.findIndex(x => x.p === pid);
+    if (st === 'none') { if (i >= 0) list.splice(i, 1); continue; }
+    if (i >= 0) { list[i].st = st; continue; }
+    const p = S.players[pid];
+    if (!p) continue;
+    list.push({ p: pid, n: p.name, st, opts: p.cls && p.spec ? [{ c: p.cls, s: p.spec }] : [], t: Date.now() });
+  }
+  return list;
+}
+// Hvert raid får tilmeldingerne fra raid-dagen med samme dato
+function syncWeek(w) {
+  for (const r of w.raids) {
+    const day = w.days.find(d => d.date === r.date);
+    r.signups = day ? daySignups(day) : [];
+  }
+}
+// Opret en ny uge med raid-dage og raids ud fra skabelonerne
+function createWeek(wid) {
+  const w = { raids: [], days: [], notes: '', final: false, posted: false };
+  for (const tpl of S.settings.raids) {
+    const date = tplDate(wid, tpl);
+    if (!w.days.some(d => d.date === date)) w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
+    w.raids.push(newRaid(tpl, date));
+  }
+  w.days.sort((a, b) => a.date.localeCompare(b.date));
+  S.weeks[wid] = w;
+  return w;
 }
 function loadState() {
   try { const raw = localStorage.getItem(STORE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
 }
 function saveNow() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { toast('Kunne ikke gemme: ' + e.message); }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { toast('Could not save: ' + e.message); }
 }
 let saveTimer;
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 150); }
@@ -152,14 +210,47 @@ window.addEventListener('beforeunload', saveNow);
 // Hele appens data
 let S = normalize(loadState());
 // Midlertidig tilstand for skærmen (gemmes ikke)
-const UI = { tab: location.hash.slice(1) || 'week', weekId: resetOf(today()), imp: null, playerFilter: '' };
+const UI = { tab: location.hash.slice(1) || 'week', weekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
+
+// Første gang: opret denne uge, så siden ikke er tom
+if (!S.weeks[UI.weekId]) createWeek(UI.weekId);
+for (const w of Object.values(S.weeks)) syncWeek(w);
+UI.snap = JSON.stringify(S);
 
 function log(text) {
   S.log.unshift({ t: Date.now(), text });
   if (S.log.length > 500) S.log.length = 500;
 }
-// Gem + log + tegn siden igen
-function commit(text) { if (text) log(text); save(); render(); }
+// Gem + log + tegn siden igen. Gemmer også en "fortryd"-kopi af tilstanden før ændringen.
+function commit(text) {
+  for (const w of Object.values(S.weeks)) syncWeek(w);
+  if (text) log(text);
+  const now = JSON.stringify(S);
+  if (UI.snap && now !== UI.snap) {
+    UI.undo.push(UI.snap);
+    if (UI.undo.length > 50) UI.undo.shift();
+  }
+  UI.snap = now;
+  save(); render();
+}
+function undo() {
+  if (!UI.undo.length) { toast('Nothing to undo'); return; }
+  const what = S.log[0] ? S.log[0].text : 'last change';
+  S = normalize(JSON.parse(UI.undo.pop()));
+  log(`Undid: ${what}`);
+  UI.snap = JSON.stringify(S);
+  save(); render();
+  toast(`Undid: ${what}`);
+}
+const ago = t => {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} hour${h > 1 ? 's' : ''} ago`;
+  const d = Math.round(h / 24);
+  return `${d} day${d > 1 ? 's' : ''} ago`;
+};
 
 let toastTimer;
 function toast(msg) {
@@ -174,9 +265,9 @@ function toast(msg) {
 // Læser JSON fra Raid-Helper (https://raid-helper.dev/api/v2/events/<id>)
 function parseRaidHelper(text) {
   let obj;
-  try { obj = JSON.parse(text); } catch (e) { throw new Error('Det er ikke gyldig JSON. Åbn data-linket, markér alt (Ctrl+A), kopiér og indsæt igen.'); }
+  try { obj = JSON.parse(text); } catch (e) { throw new Error('That is not valid JSON. Open the data link, select all (Ctrl+A), copy and paste again.'); }
   const list = obj.signUps || obj.signups;
-  if (!Array.isArray(list)) throw new Error('Fandt ingen tilmeldinger. Sørg for at kopiere data-linket (api/v2/events/…), ikke den almindelige event-side.');
+  if (!Array.isArray(list)) throw new Error('No signups found. Make sure you copy the data link (api/v2/events/…), not the normal event page.');
 
   let date = null;
   const ts = obj.startTime || obj.unixtime;
@@ -219,14 +310,14 @@ async function fetchEvent(input) {
   const t = input.trim();
   if (t.startsWith('{')) return t;
   const m = t.match(/(\d{15,21})/);
-  if (!m) throw new Error('Kunne ikke finde et event-ID. Indsæt event-linket, ID’et eller JSON-data.');
+  if (!m) throw new Error('Could not find an event ID. Paste the event link, the ID or the JSON data.');
   const url = `https://raid-helper.dev/api/v2/events/${m[1]}`;
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.text();
   } catch (err) {
-    const e = new Error('Kunne ikke hente eventet direkte. Åbn linket herunder, markér alt (Ctrl+A), kopiér og indsæt teksten i feltet.');
+    const e = new Error('Could not fetch the event directly. Open the link below, select all (Ctrl+A), copy and paste the text into the field.');
     e.url = url;
     throw e;
   }
@@ -398,10 +489,10 @@ function rosterText(wid, r) {
   const lines = [`**${r.name} – ${fmtDay(r.date)}**`];
   for (const role of ROLES) {
     const list = r.roster.filter(e => roleOf(e.c, e.s) === role).map(e => `${pName(e.p)} (${shortSpec(e.s)})`);
-    if (list.length) lines.push(`${ROLE_DA[role]}: ${list.join(', ')}`);
+    if (list.length) lines.push(`${ROLE_LABEL[role]}: ${list.join(', ')}`);
   }
   const bench = benchList(wid, r).map(su => pName(su.p));
-  if (bench.length) lines.push(`Bænk: ${bench.join(', ')}`);
+  if (bench.length) lines.push(`Bench: ${bench.join(', ')}`);
   return lines.join('\n');
 }
 // Tilmeldte der ikke er sat i noget raid med samme lockout
@@ -412,7 +503,7 @@ function benchList(wid, r) {
 
 // ---------- 6. Visninger ----------
 function render() {
-  $('team-name').textContent = S.settings.teamName || 'Raid Roster';
+  $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
   const views = { week: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings };
@@ -424,110 +515,280 @@ function render() {
 function viewWeek() {
   const wid = UI.weekId;
   const w = S.weeks[wid];
-  const raids = w ? w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name)) : [];
-  const weeksWithData = Object.keys(S.weeks).filter(k => S.weeks[k].raids.length).sort().reverse();
+  const weekIds = Object.keys(S.weeks).sort().reverse();
+  if (!weekIds.includes(wid)) weekIds.unshift(wid);
+  // "New week": de næste uger, der ikke er oprettet endnu
+  const newIds = [];
+  for (let k = resetOf(today()), n = 0; n < 10; k = addDays(k, 7), n++) if (!S.weeks[k]) newIds.push(k);
+
+  const head = `
+  <section class="card">
+    <div class="row" style="align-items:flex-end">
+      <div>
+        <div class="label">Raid week</div>
+        <div class="row">
+          <select class="week-select" data-chg="weekPick">${weekIds.map(k => `<option value="${k}" ${k === wid ? 'selected' : ''}>${weekLabel(k)} · ${weekSpan(k)}${S.weeks[k] ? '' : ' (not created)'}</option>`).join('')}</select>
+          ${w ? `<span class="pill ${w.final ? 'ok' : ''}">${w.final ? 'Final' : 'Draft'}</span>` : ''}
+        </div>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
+      <div>
+        <div class="small muted" style="margin-bottom:4px">New week</div>
+        <div class="row">
+          <select id="new-week">${newIds.map(k => `<option value="${k}">${weekLabel(k)} · ${weekSpan(k)}</option>`).join('') || '<option value="">All weeks created</option>'}</select>
+          <button class="btn" data-act="createWeek" ${newIds.length ? '' : 'disabled'}>Create week</button>
+        </div>
+      </div>
+    </div>
+    ${w ? weekChecklist(wid, w) : ''}
+  </section>`;
+
+  if (!w) {
+    return head + `<div class="card empty"><p><b>${weekLabel(wid)} is not created yet.</b></p>
+      <p>Choose it under <b>New week</b> and click <b>Create week</b>.</p></div>`;
+  }
+  const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  return head
+    + (raids.length ? `<div class="summary">${raids.map(summaryCard).join('')}</div>` : '')
+    + raidDaysSection(wid, w)
+    + availabilitySection(wid, w)
+    + (raids.length ? `<section class="card"><div class="row"><div><h3>Plan the week</h3>
+        <p class="small muted" style="margin:4px 0 0">Fills every raid from the signups. Roles first, then buffs, then bench fairness. Players you placed yourself stay.</p></div>
+        <span class="spacer"></span><button class="btn primary" data-act="suggestPlan">＋ Suggest plan</button></div></section>` : '')
+    + raids.map(r => raidCard(wid, r)).join('')
+    + `<div class="row" style="justify-content:flex-end"><select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></div>`;
+}
+
+// "This week": tjekliste og officer-noter
+function weekChecklist(wid, w) {
+  const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  const dayName = d => parseIso(d).toLocaleDateString('en-GB', { weekday: 'short' });
+  const items = []; // [status, tekst, handling]  status: ok | todo | warn
+  for (const d of w.days) items.push([d.signups.length ? 'ok' : 'todo', `${dayName(d.date)}: ${d.signups.length ? 'signups' : 'import signups'}`]);
+  for (const r of raids) items.push([r.roster.length >= r.size ? 'ok' : 'warn', `${r.name}${r.roster.length >= r.size ? '' : ': ' + r.roster.length + '/' + r.size}`]);
+  items.push([w.posted ? 'ok' : 'todo', w.posted ? 'Posted on Discord' : 'Post on Discord', 'togglePosted']);
+  for (const r of raids) items.push([r.done ? 'ok' : 'warn', `${r.name}: attendance`]);
+  items.push([w.final ? 'ok' : 'warn', w.final ? 'Final' : 'Mark final', 'toggleFinal']);
+  const done = items.filter(i => i[0] === 'ok').length;
+  const sym = { ok: '✓', todo: '○', warn: '!' };
   return `
-  <div class="row week-head">
-    <button class="btn" data-act="weekNav" data-d="-7">◀</button>
-    <div class="week-title"><h2>${weekLabel(wid)}</h2><span class="span">${weekSpan(wid)}</span></div>
-    <button class="btn" data-act="weekNav" data-d="7">▶</button>
-    <button class="btn" data-act="weekToday">Denne uge</button>
-    ${weeksWithData.length ? `<select data-chg="weekPick"><option value="">Gå til uge…</option>${weeksWithData.map(k => `<option value="${k}">${weekLabel(k)} (${weekSpan(k)})</option>`).join('')}</select>` : ''}
-    <span class="spacer"></span>
-    <button class="btn primary" data-act="openImport">⇩ Importér fra Raid-Helper</button>
-    <select data-chg="addRaid"><option value="">＋ Tilføj raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)} (${DAYS[t.day]})</option>`).join('')}</select>
-  </div>
-  ${raids.length ? raids.map(r => raidCard(wid, r)).join('') : `
-    <div class="card empty">
-      <p><b>Ingen raids i denne uge endnu.</b></p>
-      <p>Klik <b>Importér fra Raid-Helper</b> for at hente tilmeldingerne fra et event,<br>eller <b>Tilføj raid</b> for at lave et tomt raid.</p>
-    </div>`}`;
+    <div class="week-status">
+      <div class="row" style="margin-bottom:8px"><div class="label" style="margin:0">This week</div><span class="spacer"></span><span class="small muted">${done} of ${items.length} done</span></div>
+      <div class="pills">${items.map(([st, t, act]) => act
+        ? `<button class="pill ${st} clickable" data-act="${act}">${sym[st]} ${esc(t)}</button>`
+        : `<span class="pill ${st}">${sym[st]} ${esc(t)}</span>`).join('')}</div>
+      <textarea class="notes" data-chg="weekNotes" placeholder="Officer notes for ${weekLabel(wid)}, e.g. who is late on Sunday">${esc(w.notes)}</textarea>
+    </div>`;
+}
+
+// Optælling af roller for en raid-dag. "+n" = kan spille rollen som off-spec
+function dayRoles(signups) {
+  const main = { Tank: 0, Healer: 0, Melee: 0, Ranged: 0 }, off = { Tank: 0, Healer: 0, Melee: 0, Ranged: 0 };
+  for (const su of signups) {
+    if (su.st === 'absence' || !su.opts.length) continue;
+    const m = roleOf(su.opts[0].c, su.opts[0].s);
+    main[m]++;
+    for (const r of new Set(su.opts.slice(1).map(o => roleOf(o.c, o.s)))) if (r !== m) off[r]++;
+  }
+  return { main, off };
+}
+
+function raidDaysSection(wid, w) {
+  const cards = w.days.map(d => {
+    const sus = daySignups(d);
+    const avail = sus.filter(s => s.st !== 'absence').length;
+    const { main, off } = dayRoles(sus);
+    const raidsOn = w.raids.filter(r => r.date === d.date);
+    const box = role => `<div class="role-box"><div class="small muted">${ROLE_LABEL[role]}</div><b class="mono">${main[role]}</b>${off[role] ? `<span class="muted small"> +${off[role]}</span>` : ''}</div>`;
+    return `<div class="day-card">
+      <div class="row"><h3>${esc(fmtDay(d.date))}</h3><span class="spacer"></span><button class="link danger" data-act="removeDay" data-date="${d.date}">Remove</button></div>
+      <div class="small muted">${d.eventTitle ? esc(d.eventTitle) : 'No signups imported yet'}</div>
+      ${d.importedAt ? `<div class="small muted">Imported ${ago(d.importedAt)}</div>` : ''}
+      <div class="small" style="margin:8px 0"><b>${avail}</b> <span class="muted">available</span></div>
+      <div class="role-boxes">${ROLES.map(box).join('')}</div>
+      <div class="pills" style="margin:10px 0">${raidsOn.map(r => `<span class="pill info">${esc(r.name)}</span>`).join('') || '<span class="small muted">No raids on this day</span>'}</div>
+      <button class="btn wide" data-act="openImport" data-date="${d.date}">${d.signups.length ? 'Re-import signups' : 'Import signups'}</button>
+    </div>`;
+  }).join('');
+  return `<section class="card">
+    <div class="row" style="align-items:flex-start">
+      <div><h3>Raid days</h3><p class="small muted" style="margin:4px 0 0">Import each day from Raid-Helper, or all days at once. Numbers after + can play that role as off-spec.</p></div>
+      <span class="spacer"></span>
+      <button class="btn primary" data-act="openImportAll">Import all days</button>
+      <input type="date" id="new-day" value="${addDays(wid, 1)}" min="${wid}" max="${addDays(wid, 6)}">
+      <button class="btn" data-act="addDay">Add raid day</button>
+    </div>
+    <div class="day-cards">${cards || '<p class="small muted">No raid days yet. Add one above.</p>'}</div>
+  </section>`;
+}
+
+const AVAIL_OPTS = [['yes', 'Signed up'], ['tentative', 'Tentative'], ['late', 'Late'], ['bench', 'Bench'], ['absence', 'Absent'], ['none', 'Not signed up']];
+function availabilitySection(wid, w) {
+  const players = Object.values(S.players).filter(p => p.active !== false);
+  const days = w.days.map(d => ({ d, sus: daySignups(d) }));
+  const mainRole = p => p.cls && p.spec ? roleOf(p.cls, p.spec) : null;
+  // Off-specs: de andre specs spilleren har meldt sig til med i denne uge
+  const offspecs = p => {
+    const seen = new Map();
+    for (const { sus } of days) {
+      const su = sus.find(x => x.p === p.id);
+      if (su) for (const o of su.opts) if (!(o.c === p.cls && o.s === p.spec)) seen.set(o.c + o.s, o);
+    }
+    return [...seen.values()];
+  };
+  const specCell = (c, s) => `${roleIcon(roleOf(c, s))}<span>${esc(s)}</span>`;
+  const row = p => {
+    const offs = offspecs(p);
+    return `<tr>
+    <td><span class="pname" style="--cls:${clsColor(p.cls)}"><span class="cls-icon">${esc((p.cls || '?').charAt(0))}</span><b>${esc(p.name)}</b></span></td>
+    <td><span class="spec-cell">${p.cls && p.spec ? specCell(p.cls, p.spec) : '<span class="muted">–</span>'}</span>
+      ${offs.length ? `<div class="offs">${offs.map(o => `<span class="spec-cell off" title="Off-spec: ${esc(o.s)} ${esc(o.c)}">+ ${specCell(o.c, o.s)}</span>`).join('')}</div>` : ''}</td>
+    ${days.map(({ d, sus }) => {
+      const su = sus.find(x => x.p === p.id);
+      const st = su ? su.st : 'none';
+      const title = su && su.opts.length ? `Signed up as ${su.opts.map(o => o.s + ' ' + o.c).join(' / ')}` : '';
+      return `<td><select class="avail st-${st}" data-chg="avail" data-date="${d.date}" data-p="${esc(p.id)}" title="${esc(title)}">${AVAIL_OPTS.map(([v, l]) => `<option value="${v}" ${v === st ? 'selected' : ''}>${l}</option>`).join('')}</select></td>`;
+    }).join('')}
+  </tr>`;
+  };
+  // Grupper efter rolle: tanks og healers til venstre, melee og ranged til højre
+  // Spillere uden klasse/spec vises under Ranged
+  const byRole = role => players.filter(p => (mainRole(p) || 'Ranged') === role)
+    .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
+  const cols = 2 + days.length;
+  const group = role => {
+    const list = byRole(role);
+    if (!list.length) return '';
+    return `<tr class="role-head"><td colspan="${cols}">${roleIcon(role, `${ROLE_LABEL[role]} <span class="muted">${list.length}</span>`)}</td></tr>${list.map(row).join('')}`;
+  };
+  const table = roles => `<table class="avail-table"><thead><tr><th>Player</th><th>Spec <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">(+ off-spec)</span></th>${days.map(({ d }) => `<th>${esc(fmtDay(d.date))}</th>`).join('')}</tr></thead><tbody>${roles.map(group).join('')}</tbody></table>`;
+  const count = role => byRole(role).length;
+  return `<section class="card">
+    <details open>
+      <summary><h3 style="display:inline">Availability</h3></summary>
+      <div class="row" style="margin:10px 0 6px">
+        <span class="pill st-yes">Signed up</span><span class="pill st-tentative">Tentative</span><span class="pill st-late">Late</span><span class="pill st-bench">Bench</span><span class="pill st-absence">Absent</span><span class="pill">Not signed up</span>
+        <span class="spacer"></span><span class="small muted">Change a status with its dropdown. Hover it to see the spec they signed up as.</span>
+      </div>
+      <div class="row role-legend">
+        ${ROLES.map(r => roleIcon(r, `${ROLE_ONE[r]} <b>${count(r)}</b>`)).join('')}
+        <span class="small muted">· <span class="spec-cell off" style="margin:0">+ off-spec</span> = other specs the player signed up with this week</span>
+      </div>
+      ${!players.length ? '<p class="small muted">No players yet. They are added when you import signups, or on the Players tab.</p>'
+        : !days.length ? '<p class="small muted">Add a raid day to set availability.</p>'
+        : `<div class="avail-cols"><div class="table-wrap">${table(['Tank', 'Healer'])}</div><div class="table-wrap">${table(['Melee', 'Ranged'])}</div></div>`}
+    </details>
+  </section>`;
+}
+
+// Lille oversigtskort øverst på ugen
+function summaryCard(r) {
+  const n = r.roster.length;
+  const bs = buffStatus(r);
+  const okB = bs.filter(b => b.ok).length;
+  const segs = 10;
+  const on = Math.round(Math.min(n / r.size, 1) * segs);
+  return `<div class="sum-card">
+    <div class="top"><span class="name">${esc(r.name)}</span><span class="small muted">${esc(fmtDay(r.date))}</span></div>
+    <div class="top" style="margin-top:4px">
+      <span class="count mono">${n}<span>/${r.size}</span></span>
+      <span class="pill ${okB === bs.length ? 'ok' : 'warn'}">${okB}/${bs.length} buffs</span>
+    </div>
+    <div class="segs">${Array.from({ length: segs }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}</div>
+  </div>`;
 }
 
 function chip(pid, c, s, inner, extraCls = '') {
-  return `<div class="chip ${extraCls}" style="--cls:${clsColor(c)}" title="${esc(c ? c + ' – ' + s : '')}">${inner}</div>`;
+  return `<div class="chip ${extraCls}" style="--cls:${clsColor(c)}" title="${esc(c ? c + ' – ' + s : '')}"><span class="cls-icon">${esc((c || '?').charAt(0))}</span>${inner}</div>`;
 }
 
 function raidCard(wid, r) {
   const counts = roleCounts(r);
   const full = r.roster.length;
   const sizeCls = full === r.size ? 'ok' : full > r.size ? 'bad' : 'warn';
-  const roleBadge = (role, need) => {
-    const n = counts[role];
-    const cls = need === undefined ? '' : n === need ? 'ok' : n < need ? 'warn' : 'bad';
-    return `<span class="badge ${cls}">${ROLE_DA[role]} ${n}${need !== undefined ? '/' + need : ''}</span>`;
+  const bs = buffStatus(r);
+  const okB = bs.filter(b => b.ok).length;
+
+  // Én spiller i en gruppe
+  const slot = e => {
+    const su = signupOf(r, e.p);
+    const opts = optsFor(r, e.p);
+    const off = opts.length && !(opts[0].c === e.c && opts[0].s === e.s); // ikke main spec
+    let flag = '';
+    if (r.signups.length && !su) flag = '<span class="tag bad">not signed up</span>';
+    else if (su && su.st === 'absence') flag = '<span class="tag bad">absent</span>';
+    else if (su && su.st !== 'yes') flag = `<span class="tag">${esc(STATUS[su.st].label.toLowerCase())}</span>`;
+    const specSel = opts.length > 1
+      ? `<select class="${off ? 'offspec' : ''}" data-chg="rosterSpec" data-raid="${r.id}" data-i="${e.i}">${opts.map((o, k) => `<option value="${k}" ${o.c === e.c && o.s === e.s ? 'selected' : ''}>${shortSpec(o.s)}</option>`).join('')}</select>`
+      : `<span class="spec ${off ? 'offspec' : ''}">${esc(shortSpec(e.s))}</span>`;
+    const tank = roleOf(e.c, e.s) === 'Tank' ? '<span class="tag tank">Tank</span>' : '';
+    return chip(e.p, e.c, e.s, `<span class="name">${esc(pName(e.p))}</span>${specSel}${flag}${tank}<button class="x" data-act="unassign" data-raid="${r.id}" data-i="${e.i}" title="Remove">✕</button>`, flag.includes('bad') ? 'flag' : '');
   };
 
-  // Roster-kolonnen, delt op efter rolle
-  const rosterHtml = ROLES.map(role => {
-    const list = r.roster.map((e, i) => ({ ...e, i })).filter(e => roleOf(e.c, e.s) === role)
-      .sort((a, b) => a.c.localeCompare(b.c) || pName(a.p).localeCompare(pName(b.p)));
-    if (!list.length) return '';
-    return `<div class="role-group"><h4>${ROLE_DA[role]} (${list.length})</h4><div class="cols-2">${list.map(e => {
-      const su = signupOf(r, e.p);
-      const opts = optsFor(r, e.p);
-      let flag = '';
-      if (r.signups.length && !su) flag = '<span class="tag bad">ikke tilmeldt</span>';
-      else if (su && su.st === 'absence') flag = '<span class="tag bad">afbud</span>';
-      else if (su && su.st !== 'yes') flag = `<span class="tag">${STATUS[su.st].label.toLowerCase()}</span>`;
-      const specSel = opts.length > 1
-        ? `<select data-chg="rosterSpec" data-raid="${r.id}" data-i="${e.i}">${opts.map((o, k) => `<option value="${k}" ${o.c === e.c && o.s === e.s ? 'selected' : ''}>${shortSpec(o.s)}</option>`).join('')}</select>`
-        : `<span class="spec">${esc(shortSpec(e.s))}</span>`;
-      return chip(e.p, e.c, e.s, `<span class="name">${esc(pName(e.p))}</span>${flag}${specSel}<button class="x" data-act="unassign" data-raid="${r.id}" data-i="${e.i}" title="Fjern">✕</button>`, flag.includes('bad') ? 'flag' : '');
-    }).join('')}</div></div>`;
-  }).join('') || '<p class="muted small">Ingen sat ind endnu. Klik på en spec i listen til højre, eller brug Auto-fyld.</p>';
+  // Roster delt i grupper á 5: tanks og melee først, healers sidst
+  const ORDER = ['Tank', 'Melee', 'Ranged', 'Healer'];
+  const sorted = r.roster.map((e, i) => ({ ...e, i }))
+    .sort((a, b) => ORDER.indexOf(roleOf(a.c, a.s)) - ORDER.indexOf(roleOf(b.c, b.s)) || a.c.localeCompare(b.c) || pName(a.p).localeCompare(pName(b.p)));
+  const nGroups = Math.max(1, Math.ceil(Math.max(r.size, sorted.length) / 5));
+  const groupsHtml = Array.from({ length: nGroups }, (_, g) => {
+    const members = sorted.slice(g * 5, g * 5 + 5);
+    const empty = Math.max(0, Math.min(5, r.size - g * 5) - members.length);
+    return `<div class="group"><div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
+      ${members.map(slot).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(empty)}</div>`;
+  }).join('');
 
-  // Tilmeldings-kolonnen (dem der ikke er sat ind)
+  // Tilmeldte der ikke er sat ind (bænk)
   const inRoster = new Set(r.roster.map(e => e.p));
-  const groups = STATUS_ORDER.map(st => {
+  const benchRows = STATUS_ORDER.map(st => {
     const list = r.signups.filter(su => su.st === st && !inRoster.has(su.p))
       .sort((a, b) => (a.t || 0) - (b.t || 0));
     if (!list.length) return '';
-    return `<div class="role-group"><h4>${STATUS[st].label} (${list.length})</h4>${list.map(su => {
+    return `<div class="label" style="margin-top:4px">${esc(STATUS[st].label)} (${list.length})</div><div class="status-row">${list.map(su => {
       const other = lockedElsewhere(wid, r, su.p);
       const p = S.players[su.p];
       const opts = optsFor(r, su.p);
       const o0 = opts[0] || {};
-      const btns = opts.map((o, k) => `<button class="opt" data-act="assign" data-raid="${r.id}" data-p="${esc(su.p)}" data-k="${k}" ${other ? 'disabled' : ''} title="Sæt ind som ${esc(o.s)} ${esc(o.c)}">＋ ${esc(shortSpec(o.s))}</button>`).join('');
-      const tags = (p && p.prio ? '<span class="tag prio">prio</span>' : '') + (other ? `<span class="tag">i ${esc(other)}</span>` : '');
+      const btns = opts.map((o, k) => `<button class="opt" data-act="assign" data-raid="${r.id}" data-p="${esc(su.p)}" data-k="${k}" ${other ? 'disabled' : ''} title="Add as ${esc(o.s)} ${esc(o.c)}">＋ ${esc(shortSpec(o.s))}</button>`).join('');
+      const tags = (p && p.prio ? '<span class="tag prio">prio</span>' : '') + (other ? `<span class="tag">in ${esc(other)}</span>` : '');
       return chip(su.p, o0.c, o0.s, `<span class="name">${esc(pName(su.p))}</span>${tags}${btns}`, other ? 'blocked' : '');
     }).join('')}</div>`;
   }).join('');
+  const benchCount = r.signups.filter(su => su.st !== 'absence' && !inRoster.has(su.p)).length;
 
   const notSigned = Object.values(S.players)
     .filter(p => p.active !== false && !inRoster.has(p.id) && !signupOf(r, p.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  const buffs = buffStatus(r).map(b => `<span class="buff ${b.ok ? 'ok' : 'bad'}">${b.ok ? '✓' : '✗'} ${esc(b.label)}</span>`).join('');
+  const buffs = bs.map(b => `<span class="buff ${b.ok ? 'ok' : 'bad'}">${b.ok ? '✓' : '✗'} ${esc(b.label)}${b.min > 1 ? ` ${b.n}/${b.min}` : ''}</span>`).join('');
 
   return `
   <section class="card raid ${r.done ? 'done' : ''}">
     <div class="raid-head">
       <input class="raid-name" type="text" value="${esc(r.name)}" data-chg="raidName" data-raid="${r.id}">
-      <input type="date" value="${r.date}" data-chg="raidDate" data-raid="${r.id}">
-      <span class="badge ${sizeCls}">${full}/${r.size}</span>
-      ${roleBadge('Tank', r.tanks)}${roleBadge('Healer', r.healers)}${roleBadge('Melee')}${roleBadge('Ranged')}
-      ${r.eventTitle ? `<span class="muted small" title="Raid-Helper event">📋 ${esc(r.eventTitle)}</span>` : ''}
-      <span class="spacer"></span>
-      <button class="btn small" data-act="autofill" data-raid="${r.id}" title="Fyld op ud fra tilmeldinger">✨ Auto-fyld</button>
-      <button class="btn small" data-act="copy" data-raid="${r.id}">Kopiér til Discord</button>
-      <button class="btn small" data-act="clear" data-raid="${r.id}">Ryd</button>
-      <button class="btn small" data-act="toggleDone" data-raid="${r.id}" title="Færdige raids tæller med i fremmøde">${r.done ? '✓ Færdig' : 'Markér færdig'}</button>
-      <button class="btn small danger" data-act="deleteRaid" data-raid="${r.id}">Slet</button>
+      <select data-chg="raidDate" data-raid="${r.id}">${[...new Set([r.date, ...S.weeks[wid].days.map(d => d.date)])].sort().map(dt => `<option value="${dt}" ${dt === r.date ? 'selected' : ''}>${esc(fmtDay(dt))}</option>`).join('')}</select>
+      <span class="pill ${sizeCls} mono">${full}/${r.size}</span>
+      <span class="small muted">${counts.Tank} tanks · ${counts.Healer} healers · ${counts.Melee} melee · ${counts.Ranged} ranged</span>
+      <span class="pill ${okB === bs.length ? 'ok' : 'warn'}">${okB}/${bs.length} buffs</span>
+      ${r.done ? '<span class="pill ok">✓ Attendance</span>' : ''}
+      <div class="raid-actions">
+        <button class="btn small primary" data-act="autofill" data-raid="${r.id}" title="Fill up from the signups">✨ Auto-fill</button>
+        <button class="btn small" data-act="copy" data-raid="${r.id}">Copy for Discord</button>
+        <button class="btn small" data-act="clear" data-raid="${r.id}">Clear</button>
+        <button class="btn small" data-act="toggleDone" data-raid="${r.id}" title="Records attendance for this raid: everyone in the roster raided, the rest who signed up were bench">${r.done ? 'Undo attendance' : 'Record attendance'}</button>
+        <button class="btn small danger" data-act="deleteRaid" data-raid="${r.id}">Delete</button>
+      </div>
     </div>
-    <div class="raid-body">
-      <div class="pane">
-        <h4 style="margin-bottom:10px">Roster</h4>
-        ${rosterHtml}
-        <div class="buffs">${buffs}</div>
+    <div class="buffs">${buffs}</div>
+    <div class="groups">${groupsHtml}</div>
+    <div class="legend small muted">Specs in <span class="offspec">amber</span> are off-specs: the player is in this raid on their second spec.</div>
+    <div class="bench">
+      <div class="row" style="margin-bottom:6px">
+        <div class="label" style="margin:0">Bench · signed up, not in the raid</div><span class="pill">${benchCount}</span>
+        <span class="spacer"></span>
+        ${notSigned.length ? `<select data-chg="addPlayer" data-raid="${r.id}"><option value="">＋ Add player manually…</option>${notSigned.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.spec ? ' – ' + esc(shortSpec(p.spec)) : ''}</option>`).join('')}</select>` : ''}
       </div>
-      <div class="pane">
-        <div class="row" style="margin-bottom:10px">
-          <h4 style="margin:0">Tilmeldinger</h4><span class="spacer"></span>
-          ${notSigned.length ? `<select data-chg="addPlayer" data-raid="${r.id}"><option value="">＋ Tilføj spiller manuelt…</option>${notSigned.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.spec ? ' – ' + esc(shortSpec(p.spec)) : ''}</option>`).join('')}</select>` : ''}
-        </div>
-        ${groups || `<p class="muted small">${r.signups.length ? 'Alle tilmeldte er sat ind.' : 'Ingen tilmeldinger importeret. Brug <b>Importér fra Raid-Helper</b>.'}</p>`}
-      </div>
+      ${benchRows || `<p class="muted small" style="margin:0">${r.signups.length ? 'Everyone who signed up is in the raid.' : 'No signups for this day yet. Import them under <b>Raid days</b>.'}</p>`}
     </div>
   </section>`;
 }
@@ -543,14 +804,14 @@ function viewPlayers() {
   const specOpts = (c, s) => `<option value="">–</option>` + (CLASSES[c] ? Object.keys(CLASSES[c]).map(k => `<option ${k === s ? 'selected' : ''}>${k}</option>`).join('') : '');
   return `
   <div class="row" style="margin-bottom:16px">
-    <h2>Spillere</h2><span class="muted">(${Object.keys(S.players).length})</span>
+    <h2>Players</h2><span class="muted">(${Object.keys(S.players).length})</span>
     <span class="spacer"></span>
-    <input type="text" placeholder="Søg…" value="${esc(UI.playerFilter)}" data-chg="playerFilter">
-    <button class="btn primary" data-act="addPlayer">＋ Ny spiller</button>
+    <input type="text" placeholder="Search…" value="${esc(UI.playerFilter)}" data-chg="playerFilter">
+    <button class="btn primary" data-act="addPlayer">＋ New player</button>
   </div>
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th>Karakter</th><th>Discord</th><th>Klasse</th><th>Spec</th><th>Rolle</th><th>Prio</th><th>Aktiv</th><th>Note</th><th>Fremmøde</th><th></th></tr></thead>
+    <thead><tr><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th>Role</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
       return `<tr style="${p.active === false ? 'opacity:.5' : ''}">
@@ -558,14 +819,14 @@ function viewPlayers() {
         <td class="muted small">${esc(p.discord || '–')}</td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="cls">${clsOpts(p.cls)}</select></td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="spec">${specOpts(p.cls, p.spec)}</select></td>
-        <td class="muted">${p.cls ? roleOf(p.cls, p.spec) : '–'}</td>
+        <td>${p.cls && p.spec ? roleIcon(roleOf(p.cls, p.spec), ROLE_ONE[roleOf(p.cls, p.spec)]) : '<span class="muted">–</span>'}</td>
         <td><input type="checkbox" ${p.prio ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="prio"></td>
         <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="active"></td>
         <td><input type="text" value="${esc(p.note || '')}" data-chg="pField" data-p="${esc(p.id)}" data-f="note"></td>
         <td class="small">${s.pct == null ? '<span class="muted">–</span>' : `<span class="bar"><span style="width:${s.pct}%"></span></span>${s.pct}%`}</td>
-        <td><button class="btn small danger" data-act="deletePlayer" data-p="${esc(p.id)}">Slet</button></td>
+        <td><button class="btn small danger" data-act="deletePlayer" data-p="${esc(p.id)}">Delete</button></td>
       </tr>`;
-    }).join('')}</tbody></table>` : `<div class="empty">Ingen spillere endnu. De bliver oprettet automatisk, når du importerer fra Raid-Helper.</div>`}
+    }).join('')}</tbody></table>` : `<div class="empty">No players yet. They are created automatically when you import from Raid-Helper.</div>`}
   </div>`;
 }
 
@@ -576,15 +837,15 @@ function viewAttendance() {
   const last = units.slice(-10);
   const players = Object.values(S.players).filter(p => stats[p.id] && stats[p.id].total)
     .sort((a, b) => (stats[b.id].pct ?? -1) - (stats[a.id].pct ?? -1) || a.name.localeCompare(b.name));
-  const sym = { raid: ['●', 'att-raid', 'Raidet'], bench: ['◐', 'att-bench', 'Bænk'], absence: ['✗', 'att-absence', 'Afbud'] };
+  const sym = { raid: ['●', 'att-raid', 'Raided'], bench: ['◐', 'att-bench', 'Bench'], absence: ['✗', 'att-absence', 'Absent'] };
   return `
-  <div class="row" style="margin-bottom:16px"><h2>Fremmøde</h2>
+  <div class="row" style="margin-bottom:16px"><h2>Attendance</h2>
     <span class="spacer"></span>
-    <span class="small muted"><span class="att-raid">●</span> raidet &nbsp; <span class="att-bench">◐</span> bænk &nbsp; <span class="att-absence">✗</span> afbud &nbsp; <span class="att-none">·</span> ikke tilmeldt</span>
+    <span class="small muted"><span class="att-raid">●</span> raided &nbsp; <span class="att-bench">◐</span> bench &nbsp; <span class="att-absence">✗</span> absent &nbsp; <span class="att-none">·</span> not signed up</span>
   </div>
   <div class="card table-wrap">
   ${players.length ? `<table>
-    <thead><tr><th>Spiller</th><th>Fremmøde</th><th>Raids</th><th>Bænk</th><th>Afbud</th><th>Ikke tilm.</th>
+    <thead><tr><th>Player</th><th>Attendance</th><th>Raids</th><th>Bench</th><th>Absent</th><th>Not signed</th>
       ${last.map(u => `<th class="att-cell" title="${esc(u.name)} – ${fmtDay(u.date)}">${fmtShort(u.date)}<br><span class="muted">${esc(u.lockout)}</span></th>`).join('')}</tr></thead>
     <tbody>${players.map(p => {
       const s = stats[p.id];
@@ -593,16 +854,16 @@ function viewAttendance() {
         <td>${s.raid}</td><td>${s.bench}</td><td>${s.absence}</td><td>${s.none}</td>
         ${last.map(u => { const o = u.out[p.id]; const x = sym[o]; return x ? `<td class="att-cell ${x[1]}" title="${x[2]}">${x[0]}</td>` : '<td class="att-cell att-none">·</td>'; }).join('')}
       </tr>`;
-    }).join('')}</tbody></table>` : `<div class="empty">Ingen fremmøde endnu. Raids tæller med, når datoen er passeret eller du har klikket <b>Markér færdig</b>.</div>`}
+    }).join('')}</tbody></table>` : `<div class="empty">No attendance yet. Raids count once their date has passed or you have clicked <b>Mark done</b>.</div>`}
   </div>
-  <p class="small muted">Fremmøde = (raids + bænk) / alle raid-aftener siden spilleren første gang dukkede op. Raids med samme lockout samme uge (fx 10-man A og B) tæller som én aften.</p>`;
+  <p class="small muted">Attendance = (raids + bench) / all raid nights since the player first showed up. Raids with the same lockout in the same week (e.g. 10-man A and B) count as one night.</p>`;
 }
 
 // ----- Log -----
 function viewLog() {
   return `<div class="row" style="margin-bottom:16px"><h2>Log</h2><span class="spacer"></span>
-    ${S.log.length ? '<button class="btn small" data-act="clearLog">Ryd log</button>' : ''}</div>
-  <div class="card">${S.log.length ? S.log.map(l => `<div class="log-item"><time>${new Date(l.t).toLocaleString('da-DK', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time><span>${esc(l.text)}</span></div>`).join('') : '<div class="empty">Ingen ændringer endnu.</div>'}</div>`;
+    ${S.log.length ? '<button class="btn small" data-act="clearLog">Clear log</button>' : ''}</div>
+  <div class="card">${S.log.length ? S.log.map(l => `<div class="log-item"><time>${new Date(l.t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time><span>${esc(l.text)}</span></div>`).join('') : '<div class="empty">No changes yet.</div>'}</div>`;
 }
 
 // ----- Indstillinger -----
@@ -610,21 +871,21 @@ function viewSettings() {
   const st = S.settings;
   const clsSel = (c, i) => `<select data-chg="buffField" data-i="${i}" data-f="cls">${Object.keys(CLASSES).map(k => `<option ${k === c ? 'selected' : ''}>${k}</option>`).join('')}</select>`;
   return `
-  <h2 style="margin-bottom:16px">Indstillinger</h2>
+  <h2 style="margin-bottom:16px">Settings</h2>
   <div class="card">
-    <h3 style="margin-bottom:10px">Generelt</h3>
+    <h3 style="margin-bottom:10px">General</h3>
     <div class="kv">
-      <label>Holdnavn</label><input type="text" value="${esc(st.teamName)}" data-chg="setting" data-f="teamName">
-      <label>Reset-dag</label><select data-chg="setting" data-f="resetDay" data-num="1">${DAYS.map((d, i) => `<option value="${i}" ${i === +st.resetDay ? 'selected' : ''}>${d}</option>`).join('')}</select>
-      <label>Bænk-bonus</label><span><input type="number" value="${st.benchBonus}" data-chg="setting" data-f="benchBonus" data-num="1" style="width:80px"> <span class="small muted">point pr. bænk de sidste 4 uger (auto-fyld)</span></span>
-      <label>Prio-bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">point til spillere markeret prio</span></span>
+      <label>Team name</label><input type="text" value="${esc(st.teamName)}" data-chg="setting" data-f="teamName">
+      <label>Reset day</label><select data-chg="setting" data-f="resetDay" data-num="1">${DAYS.map((d, i) => `<option value="${i}" ${i === +st.resetDay ? 'selected' : ''}>${d}</option>`).join('')}</select>
+      <label>Bench bonus</label><span><input type="number" value="${st.benchBonus}" data-chg="setting" data-f="benchBonus" data-num="1" style="width:80px"> <span class="small muted">points per bench in the last 4 weeks (auto-fill)</span></span>
+      <label>Prio bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">points for players marked prio</span></span>
     </div>
   </div>
 
   <div class="card table-wrap">
-    <div class="row" style="margin-bottom:10px"><h3>Raid-skabeloner</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Tilføj</button></div>
-    <p class="small muted" style="margin-top:0">Bruges når du opretter nye raids. Raids med samme <b>lockout</b> kan en spiller kun være i ét af pr. uge.</p>
-    <table><thead><tr><th>Navn</th><th>Størrelse</th><th>Tanks</th><th>Healers</th><th>Dag</th><th>Lockout</th><th></th></tr></thead>
+    <div class="row" style="margin-bottom:10px"><h3>Raid templates</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Add</button></div>
+    <p class="small muted" style="margin-top:0">Used when you create new raids. A player can only be in one raid per <b>lockout</b> each week.</p>
+    <table><thead><tr><th>Name</th><th>Size</th><th>Tanks</th><th>Healers</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
     <tbody>${st.raids.map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="tplField" data-i="${i}" data-f="name"></td>
       <td><input type="number" value="${t.size}" data-chg="tplField" data-i="${i}" data-f="size" data-num="1" style="width:70px"></td>
@@ -632,30 +893,30 @@ function viewSettings() {
       <td><input type="number" value="${t.healers}" data-chg="tplField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
       <td><select data-chg="tplField" data-i="${i}" data-f="day" data-num="1">${DAYS.map((d, k) => `<option value="${k}" ${k === +t.day ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
       <td><input type="text" value="${esc(t.lockout)}" data-chg="tplField" data-i="${i}" data-f="lockout" style="width:80px"></td>
-      <td><button class="btn small danger" data-act="delTpl" data-i="${i}">Slet</button></td></tr>`).join('')}</tbody></table>
+      <td><button class="btn small danger" data-act="delTpl" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
   <div class="card table-wrap">
-    <div class="row" style="margin-bottom:10px"><h3>Buffs der tjekkes</h3><span class="spacer"></span><button class="btn small" data-act="addBuff">＋ Tilføj</button></div>
-    <table><thead><tr><th>Navn</th><th>Klasse</th><th>Specs (komma, tom = alle)</th><th>Min. antal</th><th></th></tr></thead>
+    <div class="row" style="margin-bottom:10px"><h3>Buffs to check</h3><span class="spacer"></span><button class="btn small" data-act="addBuff">＋ Add</button></div>
+    <table><thead><tr><th>Name</th><th>Class</th><th>Specs (comma, empty = all)</th><th>Need</th><th></th></tr></thead>
     <tbody>${st.buffs.map((b, i) => `<tr>
       <td><input type="text" value="${esc(b.label)}" data-chg="buffField" data-i="${i}" data-f="label"></td>
       <td>${clsSel(b.cls, i)}</td>
       <td><input type="text" value="${esc(b.specs.join(', '))}" data-chg="buffField" data-i="${i}" data-f="specs"></td>
       <td><input type="number" value="${b.min}" data-chg="buffField" data-i="${i}" data-f="min" data-num="1" style="width:60px"></td>
-      <td><button class="btn small danger" data-act="delBuff" data-i="${i}">Slet</button></td></tr>`).join('')}</tbody></table>
+      <td><button class="btn small danger" data-act="delBuff" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
   <div class="card">
     <h3 style="margin-bottom:10px">Backup</h3>
-    <p class="small muted" style="margin-top:0">Dine data ligger kun i denne browser. Download en backup en gang imellem – og brug den til at flytte data til en anden computer.</p>
+    <p class="small muted" style="margin-top:0">Your data only lives in this browser. Download a backup now and then, and use it to move your data to another computer.</p>
     <div class="row">
-      <button class="btn primary" data-act="exportData">Download backup</button>
-      <button class="btn" data-act="copyData">Vis backup som tekst</button>
-      <button class="btn" data-act="pasteData">Indsæt backup-tekst…</button>
-      <label class="btn">Indlæs backup… <input type="file" accept=".json,application/json" data-chg="importData" hidden></label>
+      <button class="btn primary" data-act="exportData">Save backup</button>
+      <button class="btn" data-act="copyData">Show backup as text</button>
+      <button class="btn" data-act="pasteData">Paste backup text…</button>
+      <label class="btn">Restore from file… <input type="file" accept=".json,application/json" data-chg="importData" hidden></label>
       <span class="spacer"></span>
-      <button class="btn danger" data-act="resetAll">Slet alle data</button>
+      <button class="btn danger" data-act="resetAll">Delete all data</button>
     </div>
   </div>`;
 }
@@ -663,7 +924,7 @@ function viewSettings() {
 // ----- Små pop-up vinduer (i stedet for browserens confirm/prompt) -----
 // Brug:  if (await ask('Er du sikker?')) ...   /   const navn = await askText('Navn:')
 function openModal(m) { return new Promise(res => { UI.modal = { ...m, res }; renderDialog(); }); }
-const ask = (msg, okLabel = 'Ja', danger = true) => openModal({ kind: 'confirm', msg, okLabel, danger });
+const ask = (msg, okLabel = 'Yes', danger = true) => openModal({ kind: 'confirm', msg, okLabel, danger });
 const askText = (msg, value = '') => openModal({ kind: 'prompt', msg, value });
 const showText = (msg, value) => openModal({ kind: 'text', msg, value });
 function closeModal(result) {
@@ -676,8 +937,8 @@ function renderModal(d, m) {
   const field = m.kind === 'prompt' ? `<input type="text" id="modal-input" value="${esc(m.value)}" style="width:100%">`
     : m.kind === 'text' ? `<textarea id="modal-input" readonly>${esc(m.value)}</textarea>` : '';
   const buttons = m.kind === 'text'
-    ? `<button class="btn" data-act="modalCancel">Luk</button><button class="btn primary" data-act="modalCopy">Kopiér</button>`
-    : `<button class="btn" data-act="modalCancel">Annullér</button><button class="btn ${m.danger ? 'danger' : 'primary'}" data-act="modalOk">${esc(m.okLabel || 'OK')}</button>`;
+    ? `<button class="btn" data-act="modalCancel">Close</button><button class="btn primary" data-act="modalCopy">Copy</button>`
+    : `<button class="btn" data-act="modalCancel">Cancel</button><button class="btn ${m.danger ? 'danger' : 'primary'}" data-act="modalOk">${esc(m.okLabel || 'OK')}</button>`;
   d.innerHTML = `<div class="dialog"><p style="margin-top:0">${esc(m.msg)}</p>${field}<div class="actions">${buttons}</div></div>`;
   setTimeout(() => { const i = $('modal-input'); if (i) { i.focus(); i.select(); } }, 0);
 }
@@ -690,15 +951,18 @@ function renderDialog() {
   if (!imp) { d.hidden = true; d.innerHTML = ''; return; }
   d.hidden = false;
   if (!imp.parsed) {
+    const links = (imp.urls || []).map(u => `<br><a href="${esc(u)}" target="_blank" rel="noopener">Open ${esc(u.split('/').pop())} ↗</a>`).join('');
     d.innerHTML = `<div class="dialog">
-      <h3>Importér fra Raid-Helper</h3>
-      <p class="small muted" style="margin-top:0">Indsæt <b>event-linket</b> eller <b>event-ID'et</b> fra Raid-Helper (fx fra Discord: højreklik på eventet → Kopiér ID).
-      Virker det ikke, så åbn <code>https://raid-helper.dev/api/v2/events/&lt;ID&gt;</code>, markér alt (Ctrl+A), kopiér og indsæt teksten her.</p>
-      <textarea id="imp-text" placeholder="https://raid-helper.dev/event/1234567890123456789  –  eller JSON">${esc(imp.text || '')}</textarea>
-      ${imp.error ? `<div class="error">${esc(imp.error)}${imp.url ? `<br><a href="${esc(imp.url)}" target="_blank" rel="noopener">Åbn data-linket ↗</a>` : ''}</div>` : ''}
+      <h3>${imp.all ? 'Import all days' : imp.forDay ? `Import signups for ${esc(fmtDay(imp.forDay))}` : 'Import from Raid-Helper'}</h3>
+      <p class="small muted" style="margin-top:0">${imp.all
+        ? 'Paste the <b>event links</b> or <b>event IDs</b> from Raid-Helper, <b>one per line</b>. Each event goes to the raid day with its date.'
+        : 'Paste the <b>event link</b> or the <b>event ID</b> from Raid-Helper (in Discord: right-click the event → Copy ID).'}
+      If that does not work, open <code>https://raid-helper.dev/api/v2/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here${imp.all ? ' (one event at a time)' : ''}.</p>
+      <textarea id="imp-text" placeholder="https://raid-helper.dev/event/1234567890123456789${imp.all ? '\nhttps://raid-helper.dev/event/…' : '  –  or JSON'}">${esc(imp.text || '')}</textarea>
+      ${imp.error ? `<div class="error">${esc(imp.error)}${links}</div>` : ''}
       <div class="actions">
-        <button class="btn" data-act="closeImport">Annullér</button>
-        <button class="btn primary" data-act="readImport" ${imp.loading ? 'disabled' : ''}>${imp.loading ? 'Henter…' : 'Læs event'}</button>
+        <button class="btn" data-act="closeImport">Cancel</button>
+        <button class="btn primary" data-act="readImport" ${imp.loading ? 'disabled' : ''}>${imp.loading ? 'Fetching…' : imp.all ? 'Import' : 'Read event'}</button>
       </div></div>`;
     setTimeout(() => { const t = $('imp-text'); if (t && !imp.text) t.focus(); }, 0);
     return;
@@ -706,36 +970,50 @@ function renderDialog() {
   const p = imp.parsed;
   const wid = resetOf(imp.date);
   const w = S.weeks[wid];
-  const existing = w ? w.raids : [];
+  const days = w ? w.days : [];
   const counts = STATUS_ORDER.map(st => [st, p.signups.filter(s => s.st === st).length]).filter(x => x[1]);
   d.innerHTML = `<div class="dialog">
     <h3>${esc(p.title)}</h3>
     <div class="kv">
-      <label>Dato</label><input type="date" value="${imp.date}" data-chg="impDate">
-      <label>Uge</label><span>${weekLabel(wid)} <span class="muted">(${weekSpan(wid)})</span></span>
-      <label>Tilmeldinger</label><span>${p.signups.length} — ${counts.map(([st, n]) => `${STATUS[st].label}: ${n}`).join(', ')}</span>
-      <label>Importér til</label>
+      <label>Date</label><input type="date" value="${imp.date}" data-chg="impDate">
+      <label>Week</label><span>${weekLabel(wid)} <span class="muted">(${weekSpan(wid)})${w ? '' : ' – will be created'}</span></span>
+      <label>Signups</label><span>${p.signups.length} — ${counts.map(([st, n]) => `${STATUS[st].label}: ${n}`).join(', ')}</span>
+      <label>Import into</label>
       <select data-chg="impTarget">
-        ${existing.map(r => `<option value="raid:${r.id}" ${imp.target === 'raid:' + r.id ? 'selected' : ''}>Opdatér: ${esc(r.name)} (${fmtDay(r.date)})</option>`).join('')}
-        ${S.settings.raids.map(t => `<option value="tpl:${t.id}" ${imp.target === 'tpl:' + t.id ? 'selected' : ''}>Nyt raid: ${esc(t.name)}</option>`).join('')}
+        ${days.map(x => `<option value="day:${x.date}" ${imp.target === 'day:' + x.date ? 'selected' : ''}>Raid day ${esc(fmtDay(x.date))}${x.signups.length ? ' (update)' : ''}</option>`).join('')}
+        ${days.some(x => x.date === imp.date) ? '' : `<option value="new" ${imp.target === 'new' ? 'selected' : ''}>New raid day ${esc(fmtDay(imp.date))}</option>`}
       </select>
     </div>
-    <p class="small muted">Opdaterer du et eksisterende raid, bevares dit roster. Spillere der har meldt fra bliver markeret med rødt.</p>
+    <p class="small muted">All raids on that day get these signups. Your rosters are kept, and players who dropped out are marked in red.</p>
     <div class="actions">
-      <button class="btn" data-act="closeImport">Annullér</button>
-      <button class="btn primary" data-act="doImport">Importér</button>
+      <button class="btn" data-act="closeImport">Cancel</button>
+      <button class="btn primary" data-act="doImport">Import</button>
     </div></div>`;
 }
 
-function defaultTarget(parsed, date) {
+function defaultTarget(date, forDay) {
   const w = S.weeks[resetOf(date)];
-  if (w) {
-    const same = w.raids.find(r => parsed.id && r.eventId === parsed.id);
-    if (same) return 'raid:' + same.id;
+  if (forDay && w && w.days.some(d => d.date === forDay) && resetOf(forDay) === resetOf(date)) return 'day:' + forDay;
+  if (w && w.days.some(d => d.date === date)) return 'day:' + date;
+  return 'new';
+}
+
+// Læg tilmeldinger ind på en raid-dag (opretter uge og dag hvis de mangler)
+function importIntoDay(parsed, date, target) {
+  const wid = resetOf(date);
+  const w = S.weeks[wid] || createWeek(wid);
+  let day = target && target.startsWith('day:') ? w.days.find(x => x.date === target.slice(4)) : w.days.find(x => x.date === date);
+  if (!day) {
+    day = { date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} };
+    w.days.push(day);
+    w.days.sort((a, b) => a.date.localeCompare(b.date));
   }
-  const wd = parseIso(date).getDay();
-  const tpl = S.settings.raids.find(t => +t.day === wd) || S.settings.raids[0];
-  return tpl ? 'tpl:' + tpl.id : '';
+  ensurePlayers(parsed.signups);
+  day.signups = parsed.signups;
+  day.eventId = parsed.id;
+  day.eventTitle = parsed.title;
+  day.importedAt = Date.now();
+  return { wid, day };
 }
 
 
@@ -754,44 +1032,96 @@ const ACT = {
   weekToday() { UI.weekId = resetOf(today()); render(); },
 
   // Import
-  openImport() { UI.imp = { text: '' }; renderDialog(); },
+  openImport(d) { UI.imp = { text: '', forDay: d.date || null }; renderDialog(); },
+  openImportAll() { UI.imp = { text: '', all: true }; renderDialog(); },
   closeImport() { UI.imp = null; renderDialog(); },
   async readImport() {
     const imp = UI.imp;
     imp.text = $('imp-text').value;
-    imp.error = ''; imp.url = ''; imp.loading = true; renderDialog();
+    imp.error = ''; imp.urls = []; imp.loading = true; renderDialog();
+    if (imp.all && !imp.text.trim().startsWith('{')) {
+      // Flere events: hent hvert enkelt og læg det på dagen med samme dato
+      const lines = imp.text.split(/\s*\n\s*/).filter(Boolean);
+      const done = [], failed = [];
+      for (const line of lines) {
+        try {
+          const parsed = parseRaidHelper(await fetchEvent(line));
+          const { wid, day } = importIntoDay(parsed, parsed.date);
+          UI.weekId = wid;
+          done.push(`${fmtDay(day.date)} (${parsed.signups.length})`);
+        } catch (e) { failed.push(e); }
+      }
+      imp.loading = false;
+      if (done.length) commit(`Imported signups for ${done.join(', ')}`);
+      if (!failed.length) { UI.imp = null; renderDialog(); toast(`Imported ${done.length} day${done.length > 1 ? 's' : ''}`); return; }
+      imp.error = `${done.length ? `Imported ${done.join(', ')}. ` : ''}${failed.length} event${failed.length > 1 ? 's' : ''} could not be fetched: ${failed[0].message}`;
+      imp.urls = failed.map(e => e.url).filter(Boolean);
+      renderDialog();
+      return;
+    }
     try {
       const json = await fetchEvent(imp.text);
       imp.parsed = parseRaidHelper(json);
       imp.date = imp.parsed.date;
-      imp.target = defaultTarget(imp.parsed, imp.date);
-    } catch (e) { imp.error = e.message; imp.url = e.url || ''; }
+      imp.target = defaultTarget(imp.date, imp.forDay);
+    } catch (e) { imp.error = e.message; imp.urls = e.url ? [e.url] : []; }
     imp.loading = false;
     renderDialog();
   },
   doImport() {
     const { parsed, date, target } = UI.imp;
-    const wid = resetOf(date);
-    const w = getWeek(wid, true);
-    ensurePlayers(parsed.signups);
-    let r;
-    if (target.startsWith('raid:')) {
-      r = w.raids.find(x => x.id === target.slice(5));
-    }
-    if (!r) {
-      const tpl = S.settings.raids.find(t => t.id === target.slice(4)) || S.settings.raids[0];
-      r = newRaid(tpl, date);
-      w.raids.push(r);
-    }
-    r.signups = parsed.signups;
-    r.eventId = parsed.id;
-    r.eventTitle = parsed.title;
-    r.date = date;
+    const { wid, day } = importIntoDay(parsed, date, target);
     UI.imp = null;
     UI.weekId = wid;
     UI.tab = 'week';
-    commit(`Importerede ${parsed.signups.length} tilmeldinger til ${r.name} (${fmtDay(date)})`);
-    toast(`${parsed.signups.length} tilmeldinger importeret`);
+    commit(`Imported ${parsed.signups.length} signups for ${fmtDay(day.date)} (${parsed.title})`);
+    toast(`${parsed.signups.length} signups imported`);
+  },
+
+  // Uge
+  undo() { undo(); },
+  createWeek() {
+    const wid = $('new-week').value;
+    if (!wid || S.weeks[wid]) return;
+    createWeek(wid);
+    UI.weekId = wid;
+    commit(`Created ${weekLabel(wid)} (${weekSpan(wid)})`);
+  },
+  togglePosted() {
+    const w = S.weeks[UI.weekId];
+    w.posted = !w.posted;
+    commit(`${weekLabel(UI.weekId)}: ${w.posted ? 'marked as posted on Discord' : 'unmarked as posted'}`);
+  },
+  async toggleFinal() {
+    const w = S.weeks[UI.weekId];
+    w.final = !w.final;
+    commit(`${weekLabel(UI.weekId)} marked ${w.final ? 'final' : 'draft'}`);
+  },
+  addDay() {
+    const date = $('new-day').value;
+    const w = S.weeks[UI.weekId];
+    if (!date) return;
+    if (resetOf(date) !== UI.weekId) { toast(`That date is not in ${weekLabel(UI.weekId)} (${weekSpan(UI.weekId)})`); return; }
+    if (w.days.some(d => d.date === date)) { toast('That raid day already exists'); return; }
+    w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
+    w.days.sort((a, b) => a.date.localeCompare(b.date));
+    commit(`Added raid day ${fmtDay(date)}`);
+  },
+  async removeDay(d) {
+    const w = S.weeks[UI.weekId];
+    const raidsOn = w.raids.filter(r => r.date === d.date);
+    const extra = raidsOn.length ? ` ${raidsOn.map(r => r.name).join(', ')} will have no signups until you move ${raidsOn.length > 1 ? 'them' : 'it'} to another day.` : '';
+    if (!await ask(`Remove the raid day ${fmtDay(d.date)} and its signups?${extra}`)) return;
+    w.days = w.days.filter(x => x.date !== d.date);
+    commit(`Removed raid day ${fmtDay(d.date)}`);
+  },
+  suggestPlan() {
+    const wid = UI.weekId;
+    const w = S.weeks[wid];
+    const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+    let added = 0;
+    for (const r of raids) { const before = r.roster.length; autofill(wid, r); added += r.roster.length - before; }
+    commit(`Suggested plan for ${weekLabel(wid)}: ${added} players placed`);
   },
 
   // Raids
@@ -799,65 +1129,66 @@ const ACT = {
     const { wid, r } = raidOf(d);
     const before = r.roster.length;
     autofill(wid, r);
-    commit(`Auto-fyld på ${r.name}: ${r.roster.length - before} spillere tilføjet`);
+    commit(`Auto-fill on ${r.name}: ${r.roster.length - before} players added`);
   },
   assign(d) {
     const { r } = raidOf(d);
     const o = optsFor(r, d.p)[+d.k];
     if (!o || r.roster.some(e => e.p === d.p)) return;
     r.roster.push({ p: d.p, c: o.c, s: o.s });
-    commit(`${pName(d.p)} sat ind i ${r.name} som ${o.s}`);
+    commit(`${pName(d.p)} added to ${r.name} as ${o.s}`);
   },
   unassign(d) {
     const { r } = raidOf(d);
     const [e] = r.roster.splice(+d.i, 1);
-    commit(`${pName(e.p)} fjernet fra ${r.name}`);
+    commit(`${pName(e.p)} removed from ${r.name}`);
   },
   async clear(d) {
     const { r } = raidOf(d);
-    if (!r.roster.length || !await ask(`Ryd hele rosteret for ${r.name}?`)) return;
+    if (!r.roster.length || !await ask(`Clear the whole roster for ${r.name}?`)) return;
+    const n = r.roster.length;
     r.roster = [];
-    commit(`Ryddede rosteret for ${r.name}`);
+    commit(`Cleared the roster for ${r.name} (${n} players removed)`);
   },
   toggleDone(d) {
     const { r } = raidOf(d);
     r.done = !r.done;
-    commit(`${r.name} markeret ${r.done ? 'færdig' : 'ikke færdig'}`);
+    commit(`${r.name} marked ${r.done ? 'done' : 'not done'}`);
   },
   async deleteRaid(d) {
     const { w, r } = raidOf(d);
-    if (!await ask(`Slet ${r.name} (${fmtDay(r.date)})? Tilmeldinger og roster forsvinder.`)) return;
+    if (!await ask(`Delete ${r.name} (${fmtDay(r.date)})? Signups and roster will be lost.`)) return;
     w.raids.splice(w.raids.indexOf(r), 1);
-    commit(`Slettede ${r.name} (${fmtDay(r.date)})`);
+    commit(`Deleted ${r.name} (${fmtDay(r.date)})`);
   },
   async copy(d) {
     const { wid, r } = raidOf(d);
     const text = rosterText(wid, r);
-    try { await navigator.clipboard.writeText(text); toast('Kopieret – indsæt i Discord'); }
-    catch (e) { showText('Kopiér teksten:', text); }
+    try { await navigator.clipboard.writeText(text); toast('Copied – paste it in Discord'); }
+    catch (e) { showText('Copy the text:', text); }
   },
 
   // Spillere
   async addPlayer() {
-    const name = await askText('Karakternavn på den nye spiller:');
+    const name = await askText('Character name of the new player:');
     if (!name) return;
     const id = 'm_' + uid();
     S.players[id] = { id, name: name.trim(), discord: '', cls: '', spec: '', note: '', prio: false, active: true };
-    commit(`Oprettede spilleren ${name.trim()}`);
+    commit(`Added the player ${name.trim()}`);
   },
   async deletePlayer(d) {
     const p = S.players[d.p];
-    if (!await ask(`Slet ${p.name}? Spilleren fjernes også fra alle rosters.`)) return;
+    if (!await ask(`Delete ${p.name}? The player is also removed from all rosters.`)) return;
     for (const w of Object.values(S.weeks)) for (const r of w.raids) r.roster = r.roster.filter(e => e.p !== d.p);
     delete S.players[d.p];
-    commit(`Slettede spilleren ${p.name}`);
+    commit(`Deleted the player ${p.name}`);
   },
 
   // Indstillinger
-  addTpl() { S.settings.raids.push({ id: 't' + uid(), name: 'Nyt raid', size: 20, tanks: 2, healers: 4, day: 3, lockout: 'nyt' }); commit('Tilføjede raid-skabelon'); },
-  delTpl(d) { const [t] = S.settings.raids.splice(+d.i, 1); commit(`Slettede skabelonen ${t.name}`); },
-  addBuff() { S.settings.buffs.push({ label: 'Ny buff', cls: 'Warrior', specs: [], min: 1 }); commit('Tilføjede buff'); },
-  delBuff(d) { const [b] = S.settings.buffs.splice(+d.i, 1); commit(`Slettede buffen ${b.label}`); },
+  addTpl() { S.settings.raids.push({ id: 't' + uid(), name: 'New raid', size: 20, tanks: 2, healers: 4, day: 3, lockout: 'new' }); commit('Added raid template'); },
+  delTpl(d) { const [t] = S.settings.raids.splice(+d.i, 1); commit(`Deleted the template ${t.name}`); },
+  addBuff() { S.settings.buffs.push({ label: 'New buff', cls: 'Warrior', specs: [], min: 1 }); commit('Added buff'); },
+  delBuff(d) { const [b] = S.settings.buffs.splice(+d.i, 1); commit(`Deleted the buff ${b.label}`); },
   exportData() {
     const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -867,7 +1198,7 @@ const ACT = {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
   // Backup som tekst – virker også hvor downloads er blokeret
-  copyData() { showText('Backup – kopiér og gem teksten et sikkert sted (fx i en .json-fil):', JSON.stringify(S)); },
+  copyData() { showText('Backup – copy the text and keep it somewhere safe (e.g. in a .json file):', JSON.stringify(S)); },
   modalOk() {
     const i = $('modal-input');
     closeModal(UI.modal.kind === 'prompt' ? i.value : true);
@@ -875,25 +1206,25 @@ const ACT = {
   modalCancel() { closeModal(UI.modal && UI.modal.kind === 'prompt' ? null : false); },
   async modalCopy() {
     const v = $('modal-input').value;
-    try { await navigator.clipboard.writeText(v); toast('Kopieret'); } catch (e) { $('modal-input').select(); toast('Tryk Ctrl+C for at kopiere'); }
+    try { await navigator.clipboard.writeText(v); toast('Copied'); } catch (e) { $('modal-input').select(); toast('Press Ctrl+C to copy'); }
   },
   async resetAll() {
-    if (!await ask('Slet ALLE data (spillere, raids, indstillinger)? Det kan ikke fortrydes – tag en backup først.')) return;
+    if (!await ask('Delete ALL data (players, raids, settings)? This cannot be undone – save a backup first.')) return;
     S = normalize(null);
-    commit('Alle data slettet');
+    commit('All data deleted');
   },
-  async clearLog() { if (await ask('Ryd hele loggen?')) { S.log = []; commit(); } },
+  async clearLog() { if (await ask('Clear the whole log?')) { S.log = []; commit('Log cleared'); } },
   async pasteData() {
-    const text = await askText('Indsæt backup-teksten (JSON):');
+    const text = await askText('Paste the backup text (JSON):');
     if (!text) return;
     try {
       const data = JSON.parse(text);
-      if (!data.players || !data.weeks) throw new Error('Teksten ligner ikke en backup herfra');
-      if (!await ask('Erstat alle nuværende data med backuppen?', 'Erstat')) return;
+      if (!data.players || !data.weeks) throw new Error('The text does not look like a backup from here');
+      if (!await ask('Replace all current data with the backup?', 'Replace')) return;
       S = normalize(data);
-      commit('Backup indlæst');
-      toast('Backup indlæst');
-    } catch (e) { toast('Kunne ikke læse backup: ' + e.message); }
+      commit('Backup restored');
+      toast('Backup restored');
+    } catch (e) { toast('Could not read the backup: ' + e.message); }
   },
 };
 
@@ -902,11 +1233,16 @@ const CHG = {
   addRaid(d, el) {
     const tpl = S.settings.raids.find(t => t.id === el.value);
     if (!tpl) return;
-    const r = newRaid(tpl, tplDate(UI.weekId, tpl));
-    getWeek(UI.weekId, true).raids.push(r);
-    commit(`Oprettede ${r.name} (${fmtDay(r.date)})`);
+    const w = S.weeks[UI.weekId];
+    // Læg raidet på skabelonens dag, hvis den er en raid-dag – ellers på den første raid-dag
+    let date = tplDate(UI.weekId, tpl);
+    if (w.days.length && !w.days.some(x => x.date === date)) date = w.days[0].date;
+    if (!w.days.length) w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
+    const r = newRaid(tpl, date);
+    w.raids.push(r);
+    commit(`Created ${r.name} (${fmtDay(r.date)})`);
   },
-  raidName(d, el) { const { r } = raidOf(d); const old = r.name; r.name = el.value.trim() || old; commit(`Omdøbte ${old} til ${r.name}`); },
+  raidName(d, el) { const { r } = raidOf(d); const old = r.name; r.name = el.value.trim() || old; commit(`Renamed ${old} to ${r.name}`); },
   raidDate(d, el) {
     if (!el.value) return;
     const found = raidOf(d);
@@ -916,41 +1252,68 @@ const CHG = {
     const nw = resetOf(r.date);
     if (nw !== found.wid) {
       found.w.raids.splice(found.w.raids.indexOf(r), 1);
-      getWeek(nw, true).raids.push(r);
+      (S.weeks[nw] || createWeek(nw)).raids.push(r);
       UI.weekId = nw;
     }
-    commit(`${r.name} flyttet til ${fmtDay(r.date)}`);
+    commit(`${r.name} moved to ${fmtDay(r.date)}`);
   },
   rosterSpec(d, el) {
     const { r } = raidOf(d);
     const e = r.roster[+d.i];
     const o = optsFor(r, e.p)[+el.value];
     e.c = o.c; e.s = o.s;
-    commit(`${pName(e.p)} skiftet til ${o.s} i ${r.name}`);
+    commit(`${pName(e.p)} switched to ${o.s} in ${r.name}`);
   },
   addPlayer(d, el) {
     const { r } = raidOf(d);
     const p = S.players[el.value];
     if (!p) return;
-    if (!p.cls || !p.spec) { toast(`Giv ${p.name} en klasse og spec under Spillere først`); el.value = ''; return; }
+    if (!p.cls || !p.spec) { toast(`Give ${p.name} a class and spec on the Players tab first`); el.value = ''; return; }
     r.roster.push({ p: p.id, c: p.cls, s: p.spec });
-    commit(`${p.name} sat ind i ${r.name} (manuelt)`);
+    commit(`${p.name} added to ${r.name} (manually)`);
   },
   playerFilter(d, el) { UI.playerFilter = el.value; render(); },
   pField(d, el) {
     const p = S.players[d.p];
     const v = el.type === 'checkbox' ? el.checked : el.value;
+    const old = p[d.f];
+    const who = p.name;
     p[d.f] = v;
     if (d.f === 'cls') p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : '';
-    commit(`${p.name}: ${d.f} ændret`);
+    const msg = {
+      name: `Renamed the player ${old} to ${v}`,
+      cls: `${who}: class ${old || '–'} → ${v || '–'}${p.spec ? ` (spec ${p.spec})` : ''}`,
+      spec: `${who}: spec ${old || '–'} → ${v || '–'}`,
+      prio: `${who}: prio ${v ? 'on' : 'off'}`,
+      active: `${who}: marked ${v ? 'active' : 'inactive'}`,
+      note: `${who}: note "${old || ''}" → "${v}"`,
+    }[d.f] || `${who}: ${d.f} changed`;
+    commit(msg);
   },
-  setting(d, el) { S.settings[d.f] = d.num ? +el.value : el.value; commit('Indstilling ændret'); },
-  tplField(d, el) { S.settings.raids[+d.i][d.f] = d.num ? +el.value : el.value; commit('Raid-skabelon ændret'); },
+  setting(d, el) {
+    const old = S.settings[d.f];
+    S.settings[d.f] = d.num ? +el.value : el.value;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus' }[d.f] || d.f;
+    const show = x => d.f === 'resetDay' ? DAYS[x] : x;
+    commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
+  },
+  tplField(d, el) {
+    const t = S.settings.raids[+d.i];
+    const old = t[d.f];
+    const name = t.name;
+    t[d.f] = d.num ? +el.value : el.value;
+    const show = x => d.f === 'day' ? DAYS[x] : x;
+    commit(`Raid template ${name}: ${d.f} ${show(old)} → ${show(t[d.f])}`);
+  },
   buffField(d, el) {
     const b = S.settings.buffs[+d.i];
+    const name = b.label;
+    const old = d.f === 'specs' ? (b.specs.join(', ') || 'any spec') : b[d.f];
     if (d.f === 'specs') b.specs = el.value.split(',').map(s => s.trim()).filter(Boolean);
     else b[d.f] = d.num ? +el.value : el.value;
-    commit('Buff ændret');
+    const now = d.f === 'specs' ? (b.specs.join(', ') || 'any spec') : b[d.f];
+    const label = { label: 'name', cls: 'class', specs: 'specs', min: 'need' }[d.f] || d.f;
+    commit(`Buff ${name}: ${label} ${old} → ${now}`);
   },
   importData(d, el) {
     const file = el.files[0];
@@ -958,20 +1321,37 @@ const CHG = {
     el.value = '';
     file.text().then(async text => {
       const data = JSON.parse(text);
-      if (!data.players || !data.weeks) throw new Error('Filen ligner ikke en backup herfra');
-      if (!await ask('Erstat alle nuværende data med backuppen?', 'Erstat')) return;
+      if (!data.players || !data.weeks) throw new Error('The file does not look like a backup from here');
+      if (!await ask('Replace all current data with the backup?', 'Replace')) return;
       S = normalize(data);
-      commit('Backup indlæst');
-      toast('Backup indlæst');
-    }).catch(e => toast('Kunne ikke læse backup: ' + e.message));
+      commit('Backup restored');
+      toast('Backup restored');
+    }).catch(e => toast('Could not read the backup: ' + e.message));
   },
   impDate(d, el) {
     if (!el.value) return;
     UI.imp.date = el.value;
-    UI.imp.target = defaultTarget(UI.imp.parsed, el.value);
+    UI.imp.target = defaultTarget(el.value, UI.imp.forDay);
     renderDialog();
   },
   impTarget(d, el) { UI.imp.target = el.value; },
+  weekNotes(d, el) {
+    const w = S.weeks[UI.weekId];
+    if (w.notes === el.value) return;
+    w.notes = el.value;
+    commit(`${weekLabel(UI.weekId)}: officer notes updated`);
+  },
+  avail(d, el) {
+    const w = S.weeks[UI.weekId];
+    const day = w.days.find(x => x.date === d.date);
+    const p = S.players[d.p];
+    const label = AVAIL_OPTS.find(o => o[0] === el.value)[1];
+    // Status fra Raid-Helper? Så fjernes overstyringen i stedet for at gemme den samme værdi
+    const orig = (day.signups.find(x => x.p === d.p) || {}).st || 'none';
+    if (el.value === orig) delete day.overrides[d.p];
+    else day.overrides[d.p] = el.value;
+    commit(`${p.name} on ${fmtDay(d.date)}: ${label}`);
+  },
 };
 
 // Ét fælles sted der lytter efter klik og ændringer (data-act / data-chg i HTML'en)
@@ -997,7 +1377,7 @@ document.addEventListener('keydown', e => {
 (function initTheme() {
   let t = null;
   try { t = localStorage.getItem('raidroster.theme'); } catch (e) { /* ignorer */ }
-  document.documentElement.dataset.theme = t || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = t || 'dark';
 })();
 
 render();
