@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raid Roster</title>
   <!-- ?v=… tvinger browseren til at hente den nye version. Tæl tallet op ved hver opdatering. -->
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <!-- Topbar: navn + faner. Selve indholdet tegnes af app.js i <main id="view"> -->
@@ -17,7 +17,8 @@
         <span class="sub" id="team-name"></span>
       </div>
       <nav class="tabs" id="tabs">
-        <button data-act="tab" data-tab="week">Week</button>
+        <button data-act="tab" data-tab="week">20 &amp; 10-man</button>
+        <button data-act="tab" data-tab="forty">40-man</button>
         <button data-act="tab" data-tab="players">Players</button>
         <button data-act="tab" data-tab="attendance">Attendance</button>
         <button data-act="tab" data-tab="log">Log</button>
@@ -44,6 +45,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>

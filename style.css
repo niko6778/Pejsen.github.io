@@ -234,6 +234,11 @@ select.avail { width: 118px; font-size: 12px; padding: 3px 6px; background: var(
 .buff.ok::first-letter { color: var(--ok); }
 .buff.bad { background: var(--bad-bg); color: var(--bad); padding: 0 6px; border-radius: 5px; }
 
+/* 40-man: importerede events og rolle-optælling */
+.forty-info { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 10px; background: var(--card-2); border: 1px solid var(--line); border-radius: 8px; }
+.forty-info .pill .link { color: inherit; opacity: .6; margin-left: 4px; }
+.forty-info .pill .link:hover { opacity: 1; color: var(--bad); }
+
 /* Grupper á 5 */
 .groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
 .group { background: var(--card-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
