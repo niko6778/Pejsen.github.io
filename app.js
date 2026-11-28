@@ -71,7 +71,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 3,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 4,           // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
@@ -84,19 +84,24 @@ const DEFAULT_SETTINGS = {
   ],
   // 40-man raids (fanen "40-man")
   forty: { size: 40, tanks: 4, healers: 10 },
-  // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller.
+  // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller. min = hvor mange af klassen der skal til.
+  // Tilpasset WoW Forever: Battle Shout, totems, Leader of the Pack og Moonkin Aura er raid-wide,
+  // og Windfury + Grace of Air er begge Air-totems, så de kræver 2 shamans.
   buffs: [
-    { label: 'Kings',                  cls: 'Paladin', specs: [], min: 1 },
-    { label: '2nd Paladin',            cls: 'Paladin', specs: [], min: 2 },
-    { label: 'Windfury Totem',         cls: 'Shaman',  specs: [], min: 1 },
-    { label: 'Fortitude',              cls: 'Priest',  specs: [], min: 1 },
-    { label: 'Arcane Intellect',       cls: 'Mage',    specs: [], min: 1 },
-    { label: 'Curse of the Elements',  cls: 'Warlock', specs: [], min: 1 },
-    { label: 'Battle Shout',           cls: 'Warrior', specs: [], min: 1 },
-    { label: 'Moonkin / LotP',         cls: 'Druid',   specs: ['Balance', 'Feral', 'Guardian'], min: 1 },
+    { label: 'Kings',                                cls: 'Paladin', specs: [], min: 1 },
+    { label: '2nd Paladin (Might / Wisdom)',         cls: 'Paladin', specs: [], min: 2 },
+    { label: 'Windfury Totem',                       cls: 'Shaman',  specs: [], min: 1 },
+    { label: '2nd Shaman (Grace of Air)',            cls: 'Shaman',  specs: [], min: 2 },
+    { label: 'Fortitude & Spirit',                   cls: 'Priest',  specs: [], min: 1 },
+    { label: 'Dark Inspiration (Shadow Priest)',     cls: 'Priest',  specs: ['Shadow'], min: 1 },
+    { label: 'Arcane Intellect',                     cls: 'Mage',    specs: [], min: 1 },
+    { label: 'Curse of the Elements',                cls: 'Warlock', specs: [], min: 1 },
+    { label: 'Battle Shout',                         cls: 'Warrior', specs: [], min: 1 },
+    { label: 'Leader of the Pack / Moonkin Aura',    cls: 'Druid',   specs: ['Balance', 'Feral', 'Guardian'], min: 1 },
   ],
   benchBonus: 30,   // auto-fyld: ekstra point pr. gang spilleren har siddet på bænk de sidste 4 uger
   prioBonus: 50,    // auto-fyld: ekstra point til spillere markeret "Prio"
+  earlierBonus: 120, // auto-fyld: ekstra point til spillere der allerede har raidet tidligere samme uge (fx torsdag → mandag)
 };
 
 
@@ -199,6 +204,15 @@ function migrate(st) {
     for (const b of set.buffs) if (b.label === 'Kings / Salvation') b.label = 'Kings';
     set.v = 3;
   }
+  if (set.v < 4) {
+    // Buff-listen tilpasset WoW Forever: tydeligere navne + 2nd Shaman og Shadow Priest
+    const rename = { '2nd Paladin': '2nd Paladin (Might / Wisdom)', '2. Paladin': '2nd Paladin (Might / Wisdom)', 'Fortitude': 'Fortitude & Spirit', 'Moonkin / LotP': 'Leader of the Pack / Moonkin Aura' };
+    for (const b of set.buffs) if (rename[b.label]) b.label = rename[b.label];
+    const has = (cls, min, spec) => set.buffs.some(b => b.cls === cls && b.min === min && (spec ? b.specs.includes(spec) : true));
+    if (!has('Shaman', 2)) set.buffs.splice(set.buffs.findIndex(b => b.cls === 'Shaman') + 1 || set.buffs.length, 0, { label: '2nd Shaman (Grace of Air)', cls: 'Shaman', specs: [], min: 2 });
+    if (!has('Priest', 1, 'Shadow')) set.buffs.splice(set.buffs.findIndex(b => b.cls === 'Priest') + 1 || set.buffs.length, 0, { label: 'Dark Inspiration (Shadow Priest)', cls: 'Priest', specs: ['Shadow'], min: 1 });
+    set.v = 4;
+  }
 }
 
 // Tilmeldinger for en raid-dag, inkl. de ændringer officerer har lavet i Availability
@@ -264,8 +278,9 @@ let S = normalize(loadState());
 // Midlertidig tilstand for skærmen (gemmes ikke)
 const UI = { tab: location.hash.slice(1) || 'week', weekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
 
-// Første gang: opret denne uge, så siden ikke er tom
-if (!S.weeks[UI.weekId]) createWeek(UI.weekId);
+// Første gang (ingen uger overhovedet): opret denne uge, så siden ikke er tom.
+// Er denne uge slettet med vilje, oprettes den ikke igen.
+if (!Object.keys(S.weeks).length) createWeek(UI.weekId);
 syncAll();
 UI.snap = JSON.stringify(S);
 
@@ -446,6 +461,51 @@ function lockedElsewhere(wid, r, pid) {
   const o = raidPool(wid, r).find(x => x !== r && x.lockout === r.lockout && x.roster.some(e => e.p === pid));
   return o ? o.name : null;
 }
+// Fordel rosteret i grupper á 5. I WoW Forever er de fleste buffs raid-wide, men nogle virker kun i egen gruppe:
+//  - Shadow Priest: Dark Inspiration (+15% Spirit) og Vampiric Embrace → sammen med healerne
+//  - Paladin auras (Devotion/Concentration/Retribution) → prot-paladins med tanks, holy med healers, ret spredes ud
+//  - Mana Spring / Mana Tide (resto shaman) → i healer-gruppen
+// Tanks lægges i gruppe 1, healers i de sidste grupper, resten fylder op (melee før ranged).
+function arrangeGroups(r) {
+  const ORDER = ['Tank', 'Melee', 'Ranged', 'Healer'];
+  const list = r.roster.map((e, i) => ({ ...e, i }));
+  const G = Math.max(1, Math.ceil(Math.max(r.size, list.length) / 5));
+  const groups = Array.from({ length: G }, () => []);
+  const room = g => groups[g].length < 5;
+  const role = e => roleOf(e.c, e.s);
+  const byClass = (a, b) => ORDER.indexOf(role(a)) - ORDER.indexOf(role(b)) || a.c.localeCompare(b.c) || pName(a.p).localeCompare(pName(b.p));
+  const used = new Set();
+  const put = (e, g) => { groups[g].push(e); used.add(e.i); };
+  const healers = list.filter(e => role(e) === 'Healer').sort(byClass);
+  const shadow = list.filter(e => e.c === 'Priest' && e.s === 'Shadow').sort(byClass);
+  // Healer-grupper sidst
+  const nh = healers.length ? Math.min(G, Math.max(1, Math.ceil((healers.length + shadow.length) / 5))) : 0;
+  const hg = Array.from({ length: nh }, (_, k) => G - nh + k);
+  const other = [...Array(G).keys()].filter(g => !hg.includes(g));
+  healers.forEach((e, k) => { const g = hg[k % nh]; if (room(g)) put(e, g); });
+  shadow.forEach((e, k) => { const g = nh ? hg[k % nh] : -1; if (g >= 0 && room(g)) put(e, g); });
+  const firstFree = pref => pref.find(room) ?? [...Array(G).keys()].find(room);
+  // Tanks i de første grupper
+  for (const e of list.filter(e => role(e) === 'Tank' && !used.has(e.i)).sort(byClass)) put(e, firstFree(other.length ? other : hg));
+  // Ret-paladins spredes, så flere grupper får en aura
+  const palCount = g => groups[g].filter(e => e.c === 'Paladin').length;
+  for (const e of list.filter(e => e.c === 'Paladin' && !used.has(e.i))) {
+    const g = other.filter(room).sort((a, b) => palCount(a) - palCount(b))[0] ?? firstFree(hg);
+    if (g !== undefined) put(e, g);
+  }
+  // Resten: melee før ranged
+  for (const e of list.filter(e => !used.has(e.i)).sort(byClass)) {
+    const g = firstFree(other.length ? other : hg);
+    if (g !== undefined) put(e, g);
+  }
+  for (const g of groups) g.sort(byClass);
+  return groups;
+}
+
+// Første raid tidligere samme uge, som spilleren er sat ind i (eller null)
+function earlierRaid(wid, r, pid) {
+  return raidPool(wid, r).find(x => x !== r && x.date < r.date && x.roster.some(e => e.p === pid)) || null;
+}
 function roleCounts(r) {
   const c = { Tank: 0, Healer: 0, Melee: 0, Ranged: 0 };
   for (const e of r.roster) c[roleOf(e.c, e.s)]++;
@@ -510,13 +570,16 @@ function autofill(wid, r) {
 
   const roster = r.roster.slice();
   const taken = new Set(roster.map(e => e.p));
+  // Spillere der er i et raid tidligere samme uge (fx torsdag) prioriteres i de senere raids (fx mandag)
+  const earlier = new Set(raidPool(wid, r).filter(x => x !== r && x.date < r.date).flatMap(x => x.roster.map(e => e.p)));
   const cands = r.signups
     .filter(su => su.st !== 'absence' && !taken.has(su.p) && !lockedElsewhere(wid, r, su.p)
       && (!S.players[su.p] || S.players[su.p].active !== false) && optsFor(r, su.p).length)
     .map(su => ({
       su,
       base: STATUS[su.st].score + (S.players[su.p] && S.players[su.p].prio ? S.settings.prioBonus : 0)
-        + benchCount(su.p) * S.settings.benchBonus,
+        + benchCount(su.p) * S.settings.benchBonus
+        + (earlier.has(su.p) ? (S.settings.earlierBonus ?? 120) : 0),
     }));
   cands.sort((a, b) => b.base - a.base || (a.su.t || Infinity) - (b.su.t || Infinity)); // tidligst tilmeldt vinder
 
@@ -599,6 +662,7 @@ function viewWeek() {
         </div>
       </div>
       <span class="spacer"></span>
+      ${w ? `<button class="btn danger" data-act="deleteWeek" title="Delete this raid week">Delete week</button>` : ''}
       <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
       <div>
         <div class="small muted" style="margin-bottom:4px">New week</div>
@@ -844,13 +908,9 @@ function raidCard(wid, r, extra = '') {
     return chip(e.p, e.c, e.s, `<span class="name">${esc(pName(e.p))}</span>${specSel}${flag}${tank}<button class="x" data-act="unassign" data-raid="${r.id}" data-i="${e.i}" title="Remove">✕</button>`, flag.includes('bad') ? 'flag' : '');
   };
 
-  // Roster delt i grupper á 5: tanks og melee først, healers sidst
-  const ORDER = ['Tank', 'Melee', 'Ranged', 'Healer'];
-  const sorted = r.roster.map((e, i) => ({ ...e, i }))
-    .sort((a, b) => ORDER.indexOf(roleOf(a.c, a.s)) - ORDER.indexOf(roleOf(b.c, b.s)) || a.c.localeCompare(b.c) || pName(a.p).localeCompare(pName(b.p)));
-  const nGroups = Math.max(1, Math.ceil(Math.max(r.size, sorted.length) / 5));
-  const groupsHtml = Array.from({ length: nGroups }, (_, g) => {
-    const members = sorted.slice(g * 5, g * 5 + 5);
+  // Roster delt i grupper á 5 (se arrangeGroups)
+  const groupList = arrangeGroups(r);
+  const groupsHtml = groupList.map((members, g) => {
     const empty = Math.max(0, Math.min(5, r.size - g * 5) - members.length);
     return `<div class="group"><div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
       ${members.map(slot).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(empty)}</div>`;
@@ -868,7 +928,9 @@ function raidCard(wid, r, extra = '') {
       const opts = optsFor(r, su.p);
       const o0 = opts[0] || {};
       const btns = opts.map((o, k) => `<button class="opt" data-act="assign" data-raid="${r.id}" data-p="${esc(su.p)}" data-k="${k}" ${other ? 'disabled' : ''} title="Add as ${esc(o.s)} ${esc(o.c)}">＋ ${esc(shortSpec(o.s))}</button>`).join('');
-      const tags = (p && p.prio ? '<span class="tag prio">prio</span>' : '') + (other ? `<span class="tag">in ${esc(other)}</span>` : '');
+      const before = earlierRaid(wid, r, su.p);
+      const tags = (p && p.prio ? '<span class="tag prio">prio</span>' : '') + (other ? `<span class="tag">in ${esc(other)}</span>` : '')
+        + (before ? `<span class="tag tank" title="Raided ${esc(before.name)} earlier this week, so auto-fill picks them first">raided ${esc(parseIso(before.date).toLocaleDateString('en-GB', { weekday: 'short' }))}</span>` : '');
       return chip(su.p, o0.c, o0.s, `<span class="name">${esc(pName(su.p))}</span>${tags}${btns}`, other ? 'blocked' : '');
     }).join('')}</div>`;
   }).join('');
@@ -902,7 +964,8 @@ function raidCard(wid, r, extra = '') {
     ${extra}
     <div class="buffs">${buffs}</div>
     <div class="groups">${groupsHtml}</div>
-    <div class="legend small muted">Specs in <span class="offspec">amber</span> are off-specs: the player is in this raid on their second spec.</div>
+    <div class="legend small muted">Specs in <span class="offspec">amber</span> are off-specs: the player is in this raid on their second spec.
+      Groups: tanks first, healers last together with Shadow Priests (Dark Inspiration and Vampiric Embrace only reach their own group), Retribution Paladins spread out for auras.</div>
     <div class="bench">
       <div class="row" style="margin-bottom:6px">
         <div class="label" style="margin:0">Bench · signed up, not in the raid</div><span class="pill">${benchCount}</span>
@@ -1001,6 +1064,7 @@ function viewSettings() {
       <label>Raid time</label><span><input type="time" value="${esc(st.raidTime || '')}" data-chg="setting" data-f="raidTime"> <span class="small muted">start time for raid days you create (imported events use their own time)</span></span>
       <label>Bench bonus</label><span><input type="number" value="${st.benchBonus}" data-chg="setting" data-f="benchBonus" data-num="1" style="width:80px"> <span class="small muted">points per bench in the last 4 weeks (auto-fill)</span></span>
       <label>Prio bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">points for players marked prio</span></span>
+      <label>Raided earlier</label><span><input type="number" value="${st.earlierBonus ?? 120}" data-chg="setting" data-f="earlierBonus" data-num="1" style="width:80px"> <span class="small muted">points for players who are already in a raid earlier the same week (Thursday raiders get Monday first). 0 turns it off.</span></span>
     </div>
   </div>
 
@@ -1314,6 +1378,18 @@ const ACT = {
     UI.weekId = wid;
     commit(`Created ${weekLabel(wid)} (${weekSpan(wid)})`);
   },
+  async deleteWeek() {
+    const wid = UI.weekId;
+    const w = S.weeks[wid];
+    if (!w) return;
+    const n = w.raids.reduce((s, r) => s + r.roster.length, 0) + w.days.reduce((s, d) => s + d.signups.length, 0);
+    if (!await ask(`Delete ${weekLabel(wid)} (${weekSpan(wid)})?${n ? ' Its signups and rosters are deleted too, and it no longer counts in Attendance.' : ''} You can use Undo right after if it was a mistake.`, 'Delete')) return;
+    delete S.weeks[wid];
+    // Vis den nærmeste uge, der stadig findes
+    const left = Object.keys(S.weeks).sort();
+    UI.weekId = left.find(k => k >= wid) || left[left.length - 1] || resetOf(today());
+    commit(`Deleted ${weekLabel(wid)} (${weekSpan(wid)})`);
+  },
   togglePosted() {
     const w = S.weeks[UI.weekId];
     w.posted = !w.posted;
@@ -1531,7 +1607,7 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
@@ -1632,7 +1708,8 @@ const FIREBASE_CONFIG = {
   appId: '1:146990349414:web:b60a23be77aa8d807fc1a7',
 };
 const CLOUD = {
-  enabled: typeof firebase !== 'undefined', // false hvis Firebase-scripts ikke kunne hentes
+  // false hvis Firebase-scripts ikke kunne hentes, eller hvis adressen indeholder ?offline (til test uden at røre de fælles data)
+  enabled: typeof firebase !== 'undefined' && !/[?&]offline\b/.test(location.search),
   user: null, ref: null, ready: false, loaded: false,
   rev: 0, lastJson: null, connected: false, error: '',
 };
