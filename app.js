@@ -71,7 +71,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 2,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 3,           // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
@@ -86,7 +86,7 @@ const DEFAULT_SETTINGS = {
   forty: { size: 40, tanks: 4, healers: 10 },
   // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller.
   buffs: [
-    { label: 'Kings / Salvation',      cls: 'Paladin', specs: [], min: 1 },
+    { label: 'Kings',                  cls: 'Paladin', specs: [], min: 1 },
     { label: '2nd Paladin',            cls: 'Paladin', specs: [], min: 2 },
     { label: 'Windfury Totem',         cls: 'Shaman',  specs: [], min: 1 },
     { label: 'Fortitude',              cls: 'Priest',  specs: [], min: 1 },
@@ -193,6 +193,11 @@ function migrate(st) {
       if (wid >= thisWeek && untouched) createWeek(wid, st);
     }
     set.v = 2;
+  }
+  if (set.v < 3) {
+    // Salvation er lavet om: buffen hedder nu bare "Kings"
+    for (const b of set.buffs) if (b.label === 'Kings / Salvation') b.label = 'Kings';
+    set.v = 3;
   }
 }
 
@@ -615,11 +620,32 @@ function viewWeek() {
     + (raids.length ? `<div class="summary">${raids.map(summaryCard).join('')}</div>` : '')
     + raidDaysSection(wid, w)
     + availabilitySection(wid, w)
-    + (raids.length ? `<section class="card"><div class="row"><div><h3>Plan the week</h3>
-        <p class="small muted" style="margin:4px 0 0">Fills every raid from the signups. Roles first, then buffs, then bench fairness. Players you placed yourself stay.</p></div>
-        <span class="spacer"></span><button class="btn primary" data-act="suggestPlan">＋ Suggest plan</button></div></section>` : '')
+    + planSection(wid, w)
     + raids.map(r => raidCard(wid, r)).join('')
     + `<div class="row" style="justify-content:flex-end"><select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></div>`;
+}
+
+// "Plan the week": vælg hvilke raids der køres på hvilken dag (fx 10-man torsdag og 20-man mandag, eller omvendt)
+function planSection(wid, w) {
+  const days = w.days.filter(d => w.raids.some(r => r.date === d.date));
+  if (days.length !== 2) return '';
+  const [a, b] = days;
+  const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
+  const dayLabel = d => `${parseIso(d.date).toLocaleDateString('en-GB', { weekday: 'long' })} ${fmtShort(d.date)}`;
+  const option = (first, second, current) => `
+    <button class="plan-opt ${current ? 'active' : ''}" ${current ? 'disabled' : 'data-act="swapDays"'}>
+      <span class="label" style="margin:0">${current ? '✓ Current plan' : 'Switch to'}</span>
+      <span><span class="muted">${esc(dayLabel(a))}:</span> <b>${esc(first)}</b></span>
+      <span><span class="muted">${esc(dayLabel(b))}:</span> <b>${esc(second)}</b></span>
+    </button>`;
+  return `<section class="card">
+    <h3>Plan the week</h3>
+    <p class="small muted" style="margin:4px 0 12px">Choose which raids you clear on which day this week. Switching moves the raids to the other day and uses that day's signups.</p>
+    <div class="plan-opts">
+      ${option(names(a.date), names(b.date), true)}
+      ${option(names(b.date), names(a.date), false)}
+    </div>
+  </section>`;
 }
 
 // "This week": tjekliste og officer-noter
@@ -1316,13 +1342,18 @@ const ACT = {
     w.days = w.days.filter(x => x.date !== d.date);
     commit(`Removed raid day ${fmtDay(d.date)}`);
   },
-  suggestPlan() {
+  async swapDays() {
     const wid = UI.weekId;
     const w = S.weeks[wid];
-    const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
-    let added = 0;
-    for (const r of raids) { const before = r.roster.length; autofill(wid, r); added += r.roster.length - before; }
-    commit(`Suggested plan for ${weekLabel(wid)}: ${added} players placed`);
+    const [a, b] = w.days.filter(d => w.raids.some(r => r.date === d.date)).map(d => d.date);
+    const hasRoster = w.raids.some(r => r.roster.length);
+    if (hasRoster && !await ask('Switch the days? The rosters you already made are kept, but players who did not sign up for the new day are marked in red.', 'Switch')) return;
+    for (const r of w.raids) {
+      if (r.date === a) r.date = b;
+      else if (r.date === b) r.date = a;
+    }
+    const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
+    commit(`${weekLabel(wid)}: ${names(a)} on ${fmtDay(a)}, ${names(b)} on ${fmtDay(b)}`);
   },
 
   // Raids

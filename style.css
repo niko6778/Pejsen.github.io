@@ -234,6 +234,16 @@ select.avail { width: 118px; font-size: 12px; padding: 3px 6px; background: var(
 .buff.ok::first-letter { color: var(--ok); }
 .buff.bad { background: var(--bad-bg); color: var(--bad); padding: 0 6px; border-radius: 5px; }
 
+/* Plan the week: valg af dage */
+.plan-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.plan-opt {
+  display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 12px 14px; cursor: pointer;
+  background: var(--card-2); border: 1px solid var(--line-2); border-radius: 8px; font-size: 13px;
+}
+.plan-opt:hover { border-color: var(--accent); }
+.plan-opt.active { cursor: default; border-color: var(--ok); background: var(--ok-bg); }
+.plan-opt.active .label { color: var(--ok); }
+
 /* 40-man: importerede events og rolle-optælling */
 .forty-info { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 10px; background: var(--card-2); border: 1px solid var(--line); border-radius: 8px; }
 .forty-info .pill .link { color: inherit; opacity: .6; margin-left: 4px; }
