@@ -71,16 +71,16 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 6,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 7,           // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
   // Raid-skabeloner. "lockout": raids med samme lockout kan en spiller kun være i én af pr. uge.
   // day: 0 = søndag, 1 = mandag … 4 = torsdag
   raids: [
-    { id: 't10a', name: '10-man A', type: 'barrow', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't10b', name: '10-man B', type: 'barrow', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't20',  name: '20-man',   type: 'hyjal',  size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
+    { id: 't10a', name: '10-man A', type: 'barrow', team: 'A', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't10b', name: '10-man B', type: 'barrow', team: 'B', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't20',  name: '20-man',   type: 'hyjal',  team: 'A', size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
   ],
   // Raid-typer: hvert raid i spillet har sin egen størrelse, roller og buff-krav (se buffs[].modes)
   raidTypes: [
@@ -118,6 +118,8 @@ const DEFAULT_SETTINGS = {
   earlierBonus: 120, // auto-fyld: ekstra point til spillere der allerede har raidet tidligere samme uge (fx torsdag → mandag)
   buffWeight: 40,    // auto-fyld: point for at dække en manglende buff ("nice to have" giver det halve)
   teamWeight: 30,    // auto-fyld: point for spillerens foretrukne hold (Players-fanen). Under buffWeight = buffs vinder
+  // Hold: hvert 10- og 20-mands raid har et hold, og spillere kan have et foretrukket hold i hver størrelse (Players-fanen)
+  teams: { '20': ['A', 'B'], '10': ['A', 'AA', 'B', 'BB'] },
 };
 
 
@@ -283,7 +285,30 @@ function migrate(st) {
     }
     set.v = 6;
   }
+  if (set.v < 7) {
+    // Hold pr. raid-størrelse (20-man A/B, 10-man A/AA/B/BB) og flere off-specs pr. spiller
+    set.teams = set.teams || clone(DEFAULT_SETTINGS.teams);
+    const tplTeam = { t10a: 'A', t10b: 'B', t20: 'A' };
+    for (const t of set.raids) if (!t.team && tplTeam[t.id]) t.team = tplTeam[t.id];
+    const byTpl = Object.fromEntries(set.raids.map(t => [t.id, t]));
+    for (const w of Object.values(st.weeks)) for (const r of w.raids) if (!r.team && byTpl[r.tpl]) r.team = byTpl[r.tpl].team || '';
+    for (const p of Object.values(st.players)) {
+      // Gammelt "foretrukket raid" (skabelon-id) → hold i den rigtige størrelse
+      if (p.team && byTpl[p.team]) {
+        const t = byTpl[p.team];
+        const cat = (set.raidTypes.find(x => x.id === t.type) || t).size <= 10 ? 'team10' : 'team20';
+        p[cat] = t.team || '';
+      }
+      delete p.team;
+      // Én off-spec → liste af off-specs
+      if (!Array.isArray(p.offspecs)) p.offspecs = p.offspec ? [p.offspec] : [];
+      delete p.offspec;
+    }
+    set.v = 7;
+  }
 }
+// Hold-kategori ud fra raidets størrelse: '10', '20' eller null (40-man har ingen hold)
+const teamCat = r => (r.size <= 10 ? '10' : r.size <= 20 ? '20' : null);
 
 // Raid-typens størrelse og roller lægges på en skabelon, før et raid oprettes
 function withType(tpl, st = S) {
@@ -543,7 +568,7 @@ function raidPool(wid, r) {
 function newRaid(tpl, date) {
   return {
     id: uid(), tpl: tpl.id, name: tpl.name, size: +tpl.size, tanks: +tpl.tanks, healers: +tpl.healers,
-    type: tpl.type || '', lockout: tpl.lockout || tpl.id, date, eventId: '', eventTitle: '', signups: [], roster: [], done: false,
+    type: tpl.type || '', team: tpl.team || '', lockout: tpl.lockout || tpl.id, date, eventId: '', eventTitle: '', signups: [], roster: [], done: false,
   };
 }
 function tplDate(wid, tpl) { return addDays(wid, (tpl.day - S.settings.resetDay + 7) % 7); }
@@ -563,8 +588,8 @@ function optsFor(r, pid) {
   const su = signupOf(r, pid);
   const p = S.players[pid];
   const opts = su && su.opts.length ? su.opts.slice() : (p && p.cls && p.spec ? [{ c: p.cls, s: p.spec }] : []);
-  if (p && p.cls && p.offspec && CLASSES[p.cls] && CLASSES[p.cls][p.offspec] && !opts.some(o => o.c === p.cls && o.s === p.offspec)) {
-    opts.push({ c: p.cls, s: p.offspec });
+  for (const s of (p && p.cls && p.offspecs) || []) {
+    if (CLASSES[p.cls] && CLASSES[p.cls][s] && !opts.some(o => o.c === p.cls && o.s === s)) opts.push({ c: p.cls, s });
   }
   return opts;
 }
@@ -691,11 +716,14 @@ function autofill(wid, r) {
   // (fx foretrækker 10-man B → trækkes ned i 10-man A). Roller kommer altid først, og en manglende buff
   // vejer "Buff weight" – så er Team preference lavere end den, vinder det optimale setup.
   const teamW = S.settings.teamWeight ?? 30;
-  const sameLock = raidPool(wid, r).filter(x => x !== r && x.lockout === r.lockout).map(x => x.tpl);
+  // Spillerens hold for denne raid-størrelse (team10 / team20). Plus i raidet med det hold,
+  // minus i de andre raids med samme lockout, hvis et af dem har spillerens hold.
+  const cat = teamCat(r);
+  const sameLockTeams = raidPool(wid, r).filter(x => x !== r && x.lockout === r.lockout).map(x => x.team);
   const teamScore = pid => {
-    const t = S.players[pid] && S.players[pid].team;
-    if (!t || !teamW || r.forty) return 0;
-    return t === r.tpl ? teamW : sameLock.includes(t) ? -teamW : 0;
+    const t = cat && S.players[pid] && S.players[pid]['team' + cat];
+    if (!t || !teamW) return 0;
+    return t === r.team ? teamW : sameLockTeams.includes(t) ? -teamW : 0;
   };
   const buffW = S.settings.buffWeight ?? 40;
   const cands = r.signups
@@ -936,7 +964,7 @@ function availabilitySection(wid, w) {
       const su = sus.find(x => x.p === p.id);
       if (su) for (const o of su.opts) if (!(o.c === p.cls && o.s === p.spec)) seen.set(o.c + o.s, o);
     }
-    if (p.cls && p.offspec) seen.set(p.cls + p.offspec, { c: p.cls, s: p.offspec }); // Off-spec fra Players-fanen
+    for (const s of p.offspecs || []) if (p.cls) seen.set(p.cls + s, { c: p.cls, s }); // Off-specs fra Players-fanen
     return [...seen.values()];
   };
   const specCell = (c, s) => `${roleIcon(roleOf(c, s))}<span>${esc(s)}</span>`;
@@ -1071,6 +1099,7 @@ function raidCard(wid, r, extra = '') {
   <section class="card raid ${r.done ? 'done' : ''}">
     <div class="raid-head">
       <input class="raid-name" type="text" value="${esc(r.name)}" data-chg="raidName" data-raid="${r.id}">
+      ${teamCat(r) ? `<select class="raid-team ${r.team ? '' : 'muted'}" data-chg="raidTeam" data-raid="${r.id}" title="Team: players with this ${teamCat(r)}-man team on the Players tab are preferred here"><option value="">No team</option>${(S.settings.teams[teamCat(r)] || []).map(t => `<option value="${esc(t)}" ${t === r.team ? 'selected' : ''}>Team ${esc(t)}</option>`).join('')}</select>` : ''}
       <select class="raid-type" data-chg="raidType" data-raid="${r.id}" title="Raid type: decides size, tanks, healers and which buffs are needed">${!typeOf(r) ? '<option value="">Choose raid…</option>' : ''}${(S.settings.raidTypes || []).map(t => `<option value="${t.id}" ${t.id === r.type ? 'selected' : ''}>${esc(t.name)} (${t.size})</option>`).join('')}</select>
       <select data-chg="raidDate" data-raid="${r.id}">${[...new Set([r.date, ...boxOf(r)[wid].days.map(d => d.date)])].sort().map(dt => `<option value="${dt}" ${dt === r.date ? 'selected' : ''}>${esc(fmtDay(dt))} · ${esc(dayTime(wid, dt, boxOf(r)))}</option>`).join('')}</select>
       <span class="pill ${sizeCls} mono">${full}/${r.size}</span>
@@ -1119,18 +1148,20 @@ function viewPlayers() {
   </div>
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Second spec. Auto-fill can place the player on it instead of the bench – in 10, 20 and 40-man">Off-spec</th><th title="The raid the player prefers. Auto-fill tries to place them there, weighted by Team preference in Settings">Team</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
+    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="Preferred 20-man team. Auto-fill tries to place them there, weighted by Team preference in Settings">20-man team</th><th title="Preferred 10-man team. Auto-fill tries to place them there, weighted by Team preference in Settings">10-man team</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
-      const offOpts = `<option value="">None</option>` + (CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => `<option value="${k}" ${k === p.offspec ? 'selected' : ''}>${k} (${ROLE_ONE[roleOf(p.cls, k)]})</option>`).join('') : '');
+      const offBtns = CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => { const on = (p.offspecs || []).includes(k); return `<button class="off-chip ${on ? 'on' : ''}" data-act="toggleOffspec" data-p="${esc(p.id)}" data-s="${k}" title="${on ? 'Remove' : 'Add'} ${k} (${ROLE_ONE[roleOf(p.cls, k)]}) as off-spec">${roleIcon(roleOf(p.cls, k))}${esc(shortSpec(k))}</button>`; }).join('') : '<span class="muted">–</span>';
+      const teamSel = cat => `<select data-chg="pField" data-p="${esc(p.id)}" data-f="team${cat}" class="${p['team' + cat] ? '' : 'muted'}"><option value="">None</option>${(S.settings.teams[cat] || []).map(t => `<option value="${esc(t)}" ${t === p['team' + cat] ? 'selected' : ''}>${cat}-man ${esc(t)}</option>`).join('')}</select>`;
       return `<tr style="${p.active === false ? 'opacity:.5' : ''}">
         <td>${p.cls && p.spec ? roleIcon(roleOf(p.cls, p.spec)) : '<span class="muted">–</span>'}</td>
         <td><input type="text" value="${esc(p.name)}" data-chg="pField" data-p="${esc(p.id)}" data-f="name" style="width:150px"></td>
         <td class="muted small">${esc(p.discord || '–')}</td>
         <td><select class="cls-select ${p.cls ? 'has-cls' : ''}" style="--cls:${clsColor(p.cls)}" data-chg="pField" data-p="${esc(p.id)}" data-f="cls">${clsOpts(p.cls)}</select></td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="spec">${specOpts(p.cls, p.spec)}</select></td>
-        <td><select class="off-select ${p.offspec ? '' : 'muted'}" data-chg="pField" data-p="${esc(p.id)}" data-f="offspec">${offOpts}</select></td>
-        <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="team" class="${p.team ? '' : 'muted'}"><option value="">None</option>${S.settings.raids.map(t => `<option value="${t.id}" ${t.id === p.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
+        <td><div class="off-chips">${offBtns}</div></td>
+        <td>${teamSel('20')}</td>
+        <td>${teamSel('10')}</td>
         <td><input type="checkbox" ${p.prio ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="prio"></td>
         <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="active"></td>
         <td><input type="text" value="${esc(p.note || '')}" data-chg="pField" data-p="${esc(p.id)}" data-f="note"></td>
@@ -1193,7 +1224,11 @@ function viewSettings() {
       <label>Prio bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">points for players marked prio</span></span>
       <label>Raided earlier</label><span><input type="number" value="${st.earlierBonus ?? 120}" data-chg="setting" data-f="earlierBonus" data-num="1" style="width:80px"> <span class="small muted">points for players who are already in a raid earlier the same week (Thursday raiders get Monday first). 0 turns it off.</span></span>
       <label>Buff weight</label><span><input type="number" value="${st.buffWeight ?? 40}" data-chg="setting" data-f="buffWeight" data-num="1" style="width:80px"> <span class="small muted">points for a player who covers a missing buff (nice-to-have buffs give half)</span></span>
-      <label>Team preference</label><span><input type="number" value="${st.teamWeight ?? 30}" data-chg="setting" data-f="teamWeight" data-num="1" style="width:80px"> <span class="small muted">points for placing a player in the team set on the Players tab (and minus in the other raid with the same lockout). <b>Lower than Buff weight</b>: the optimal setup wins over your teams. <b>Higher</b>: your teams win over a missing buff. Tanks and healers always come first. 0 turns it off.</span></span>
+      <label>Teams</label><span class="row" style="gap:14px">
+        <span><span class="small muted">20-man</span> <input type="text" value="${esc((st.teams['20'] || []).join(', '))}" data-chg="teamsField" data-cat="20" style="width:120px"></span>
+        <span><span class="small muted">10-man</span> <input type="text" value="${esc((st.teams['10'] || []).join(', '))}" data-chg="teamsField" data-cat="10" style="width:160px"></span>
+        <span class="small muted">comma-separated. Pick a team on each raid card, and each player's preferred teams on the Players tab.</span></span>
+      <label>Team preference</label><span><input type="number" value="${st.teamWeight ?? 30}" data-chg="setting" data-f="teamWeight" data-num="1" style="width:80px"> <span class="small muted">points for placing a player in a raid with their preferred team for that size (and minus in another raid with the same lockout that has their team). <b>Lower than Buff weight</b>: the optimal setup wins over your teams. <b>Higher</b>: your teams win over a missing buff. Tanks and healers always come first. 0 turns it off.</span></span>
     </div>
   </div>
 
@@ -1217,10 +1252,11 @@ function viewSettings() {
   <div class="card table-wrap">
     <div class="row" style="margin-bottom:10px"><h3>Raid templates (20 &amp; 10-man tab)</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Add</button></div>
     <p class="small muted" style="margin-top:0">The raids created in each new week. Size and roles come from the raid type. A player can only be in one raid per <b>lockout</b> each week.</p>
-    <table><thead><tr><th>Name</th><th>Raid type</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Raid type</th><th>Team</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
     <tbody>${st.raids.map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="tplField" data-i="${i}" data-f="name"></td>
       <td><select data-chg="tplField" data-i="${i}" data-f="type">${(st.raidTypes || []).map(ty => `<option value="${ty.id}" ${ty.id === t.type ? 'selected' : ''}>${esc(ty.name)} (${ty.size})</option>`).join('')}</select></td>
+      <td>${(() => { const ty = (st.raidTypes || []).find(x => x.id === t.type); const cat = ty ? (ty.size <= 10 ? '10' : ty.size <= 20 ? '20' : null) : null; return cat ? `<select data-chg="tplField" data-i="${i}" data-f="team"><option value="">No team</option>${(st.teams[cat] || []).map(x => `<option value="${esc(x)}" ${x === t.team ? 'selected' : ''}>Team ${esc(x)}</option>`).join('')}</select>` : '<span class="muted">–</span>'; })()}</td>
       <td><select data-chg="tplField" data-i="${i}" data-f="day" data-num="1">${DAYS.map((d, k) => `<option value="${k}" ${k === +t.day ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
       <td><input type="text" value="${esc(t.lockout)}" data-chg="tplField" data-i="${i}" data-f="lockout" style="width:80px"></td>
       <td><button class="btn small danger" data-act="delTpl" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
@@ -1618,6 +1654,13 @@ const ACT = {
     S.players[id] = { id, name: name.trim(), discord: '', cls: '', spec: '', note: '', prio: false, active: true };
     commit(`Added the player ${name.trim()}`);
   },
+  toggleOffspec(d) {
+    const p = S.players[d.p];
+    p.offspecs = p.offspecs || [];
+    const on = p.offspecs.includes(d.s);
+    p.offspecs = on ? p.offspecs.filter(s => s !== d.s) : [...p.offspecs, d.s];
+    commit(`${p.name}: ${on ? 'removed' : 'added'} ${d.s} as off-spec${p.offspecs.length ? ` (off-specs: ${p.offspecs.join(', ')})` : ''}`);
+  },
   async deletePlayer(d) {
     const p = S.players[d.p];
     if (!await ask(`Delete ${p.name}? The player is also removed from all rosters.`)) return;
@@ -1707,6 +1750,12 @@ const CHG = {
     commit(`Created ${r.name} (${fmtDay(r.date)})`);
   },
   raidName(d, el) { const { r } = raidOf(d); const old = r.name; r.name = el.value.trim() || old; commit(`Renamed ${old} to ${r.name}`); },
+  raidTeam(d, el) {
+    const { r } = raidOf(d);
+    const old = r.team;
+    r.team = el.value;
+    commit(`${r.name} (${fmtDay(r.date)}): team ${old || 'none'} → ${r.team || 'none'}`);
+  },
   async raidType(d, el) {
     const { r } = raidOf(d);
     const ty = S.settings.raidTypes.find(t => t.id === el.value);
@@ -1760,15 +1809,15 @@ const CHG = {
     const old = p[d.f];
     const who = p.name;
     p[d.f] = v;
-    if (d.f === 'cls') { p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : ''; p.offspec = ''; }
-    if (d.f === 'spec' && p.offspec === v) p.offspec = '';
+    if (d.f === 'cls') { p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : ''; p.offspecs = []; }
+    if (d.f === 'spec') p.offspecs = (p.offspecs || []).filter(s => s !== v);
     const msg = {
       name: `Renamed the player ${old} to ${v}`,
       cls: `${who}: class ${old || '–'} → ${v || '–'}${p.spec ? ` (spec ${p.spec})` : ''}`,
       spec: `${who}: spec ${old || '–'} → ${v || '–'}`,
-      offspec: `${who}: off-spec ${old || 'none'} → ${v || 'none'}`,
       prio: `${who}: prio ${v ? 'on' : 'off'}`,
-      team: `${who}: preferred team ${(S.settings.raids.find(t => t.id === old) || {}).name || 'none'} → ${(S.settings.raids.find(t => t.id === v) || {}).name || 'none'}`,
+      team20: `${who}: 20-man team ${old || 'none'} → ${v || 'none'}`,
+      team10: `${who}: 10-man team ${old || 'none'} → ${v || 'none'}`,
       active: `${who}: marked ${v ? 'active' : 'inactive'}`,
       note: `${who}: note "${old || ''}" → "${v}"`,
     }[d.f] || `${who}: ${d.f} changed`;
@@ -1780,6 +1829,11 @@ const CHG = {
     const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
+  },
+  teamsField(d, el) {
+    const old = (S.settings.teams[d.cat] || []).join(', ');
+    S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
+    commit(`Settings: ${d.cat}-man teams ${old || 'none'} → ${S.settings.teams[d.cat].join(', ') || 'none'}`);
   },
   typeField(d, el) {
     const t = S.settings.raidTypes[+d.i];

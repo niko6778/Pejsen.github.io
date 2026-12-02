@@ -309,6 +309,17 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { font-size: 10.5px; color: var(--muted); font-weight: 700; white-space: nowrap; text-transform: uppercase; letter-spacing: .06em; }
 td input[type=text] { width: 100%; min-width: 90px; }
+/* Players: off-spec-knapper – tændt = spilleren kan spille den spec */
+.off-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 150px; }
+.off-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px 2px 5px; border-radius: 6px; cursor: pointer;
+  border: 1px dashed var(--line-2); background: none; color: var(--muted); font-size: 11.5px; opacity: .65;
+}
+.off-chip .role svg { width: 11px; height: 11px; }
+.off-chip:hover { opacity: 1; border-color: var(--muted); }
+.off-chip.on { opacity: 1; border-style: solid; border-color: var(--warn); background: var(--warn-bg); color: var(--text); font-weight: 600; }
+.raid-team { font-weight: 600; }
+
 /* Players: klasse-boksen i klassens farve med sort tekst */
 select.cls-select.has-cls { background: var(--cls); color: #0b0e13; border-color: transparent; font-weight: 700; }
 select.cls-select option { background: var(--card); color: var(--text); font-weight: 400; }
