@@ -765,9 +765,14 @@ function autofill(wid, r) {
     if (!t) return 0;
     return t === r.team ? teamW : sameLockTeams.includes(t) ? -teamW : 0;
   };
+  // Hold er et ønske, ikke et krav – men spillere med Prio bliver på deres hold:
+  // de sættes altid ind i raidet med deres hold, og aldrig i et andet raid med samme lockout, der har deres hold.
+  const teamOf = pid => (cat && S.players[pid] && S.players[pid]['team' + cat]) || '';
+  const prioLocked = pid => !!(S.players[pid] && S.players[pid].prio && teamOf(pid) && teamOf(pid) === r.team);
+  const prioElsewhere = pid => !!(S.players[pid] && S.players[pid].prio && teamOf(pid) && teamOf(pid) !== r.team && sameLockTeams.includes(teamOf(pid)));
   const buffW = S.settings.buffWeight ?? 40;
   const cands = r.signups
-    .filter(su => su.st !== 'absence' && !taken.has(su.p) && !lockedElsewhere(wid, r, su.p)
+    .filter(su => su.st !== 'absence' && !taken.has(su.p) && !lockedElsewhere(wid, r, su.p) && !prioElsewhere(su.p)
       && (!S.players[su.p] || S.players[su.p].active !== false) && optsFor(r, su.p).length)
     .map(su => ({
       su,
@@ -781,6 +786,14 @@ function autofill(wid, r) {
   const count = role => roster.filter(e => roleOf(e.c, e.s) === role).length;
   const need = { Tank: r.tanks, Healer: r.healers };
   const pick = (c, o) => { roster.push({ p: c.su.p, c: o.c, s: o.s }); cands.splice(cands.indexOf(c), 1); };
+
+  // Prio-spillere på raidets hold sættes ind først – på main spec, eller en off-spec hvis deres rolle er fyldt
+  for (const c of cands.filter(c => prioLocked(c.su.p))) {
+    if (roster.length >= r.size) break;
+    const opts = optsFor(r, c.su.p);
+    const fits = o => { const rr = roleOf(o.c, o.s); return need[rr] === undefined || count(rr) < need[rr]; };
+    pick(c, opts.find(fits) || opts[0]);
+  }
 
   for (const role of ['Tank', 'Healer']) {
     while (count(role) < need[role] && roster.length < r.size) {
@@ -1189,7 +1202,7 @@ function viewPlayers() {
   ${teamOverview()}
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. Auto-fill prefers players on the raid's team, weighted by Team preference in Settings">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
+    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. A wish, not a rule: auto-fill may move them if the composition needs it (weighted by Team preference in Settings). Players marked Prio always stay on their team.">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
       const offBtns = CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => { const on = (p.offspecs || []).includes(k); return `<button class="off-chip ${on ? 'on' : ''}" data-act="toggleOffspec" data-p="${esc(p.id)}" data-s="${k}" title="${on ? 'Remove' : 'Add'} ${k} (${ROLE_ONE[roleOf(p.cls, k)]}) as off-spec">${roleIcon(roleOf(p.cls, k))}${esc(shortSpec(k))}</button>`; }).join('') : '<span class="muted">–</span>';
@@ -1291,7 +1304,7 @@ function viewSettings() {
         <span><span class="small muted">20-man</span> <input type="text" value="${esc((st.teams['20'] || []).join(', '))}" data-chg="teamsField" data-cat="20" style="width:120px"></span>
         <span><span class="small muted">10-man</span> <input type="text" value="${esc((st.teams['10'] || []).join(', '))}" data-chg="teamsField" data-cat="10" style="width:160px"></span>
         <span class="small muted">comma-separated. Pick a team on each raid card, and each player's 20-man and 10-man team on the Players tab.</span></span>
-      <label>Team preference</label><span><input type="number" value="${st.teamWeight ?? 30}" data-chg="setting" data-f="teamWeight" data-num="1" style="width:80px"> <span class="small muted">points for placing a player in a raid with their preferred team for that size (and minus in another raid with the same lockout that has their team). <b>Lower than Buff weight</b>: the optimal setup wins over your teams. <b>Higher</b>: your teams win over a missing buff. Tanks and healers always come first. 0 turns it off.</span></span>
+      <label>Team preference</label><span><input type="number" value="${st.teamWeight ?? 30}" data-chg="setting" data-f="teamWeight" data-num="1" style="width:80px"> <span class="small muted">points for placing a player in a raid with their preferred team for that size (and minus in another raid with the same lockout that has their team). <b>Lower than Buff weight</b>: the optimal setup wins over your teams. <b>Higher</b>: your teams win over a missing buff. Tanks and healers always come first. 0 turns it off. <b>Players marked Prio always stay on their team.</b></span></span>
     </div>
   </div>
 
