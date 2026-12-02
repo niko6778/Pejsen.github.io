@@ -557,11 +557,16 @@ const pName = pid => (S.players[pid] && S.players[pid].name) || '?';
 const signupOf = (r, pid) => r.signups.find(x => x.p === pid);
 
 // Hvilke klasse/spec-muligheder har spilleren i dette raid?
+// Main spec først, derefter off-specs: fra Raid-Helper-tilmeldingen og spillerens Off-spec på Players-fanen.
+// Auto-fyld kan så sætte spilleren ind på off-spec i stedet for at lade dem sidde på bænken.
 function optsFor(r, pid) {
   const su = signupOf(r, pid);
-  if (su && su.opts.length) return su.opts;
   const p = S.players[pid];
-  return p && p.cls && p.spec ? [{ c: p.cls, s: p.spec }] : [];
+  const opts = su && su.opts.length ? su.opts.slice() : (p && p.cls && p.spec ? [{ c: p.cls, s: p.spec }] : []);
+  if (p && p.cls && p.offspec && CLASSES[p.cls] && CLASSES[p.cls][p.offspec] && !opts.some(o => o.c === p.cls && o.s === p.offspec)) {
+    opts.push({ c: p.cls, s: p.offspec });
+  }
+  return opts;
 }
 // Er spilleren allerede sat i et andet raid med samme lockout denne uge?
 function lockedElsewhere(wid, r, pid) {
@@ -711,7 +716,14 @@ function autofill(wid, r) {
 
   for (const role of ['Tank', 'Healer']) {
     while (count(role) < need[role] && roster.length < r.size) {
-      const c = cands.find(c => optsFor(r, c.su.p).some(o => roleOf(o.c, o.s) === role));
+      // Først dem med rollen som main spec – og blandt dem helst dem, der IKKE også kan spille DPS,
+      // så de fleksible kan bruges som DPS på off-spec i stedet for at nogen ender på bænken.
+      // Ellers en der kan spille rollen som off-spec.
+      const isDps = rr => rr === 'Melee' || rr === 'Ranged';
+      const mains = cands.filter(c => { const o = optsFor(r, c.su.p)[0]; return o && roleOf(o.c, o.s) === role; });
+      const flexible = c => optsFor(r, c.su.p).some(o => isDps(roleOf(o.c, o.s)));
+      const c = mains.find(c => !flexible(c)) || mains[0]
+        || cands.find(c => optsFor(r, c.su.p).some(o => roleOf(o.c, o.s) === role));
       if (!c) break;
       pick(c, optsFor(r, c.su.p).find(o => roleOf(o.c, o.s) === role));
     }
@@ -924,6 +936,7 @@ function availabilitySection(wid, w) {
       const su = sus.find(x => x.p === p.id);
       if (su) for (const o of su.opts) if (!(o.c === p.cls && o.s === p.spec)) seen.set(o.c + o.s, o);
     }
+    if (p.cls && p.offspec) seen.set(p.cls + p.offspec, { c: p.cls, s: p.offspec }); // Off-spec fra Players-fanen
     return [...seen.values()];
   };
   const specCell = (c, s) => `${roleIcon(roleOf(c, s))}<span>${esc(s)}</span>`;
@@ -962,7 +975,7 @@ function availabilitySection(wid, w) {
       </div>
       <div class="row role-legend">
         ${ROLES.map(r => roleIcon(r, `${ROLE_ONE[r]} <b>${count(r)}</b>`)).join('')}
-        <span class="small muted">· <span class="spec-cell off" style="margin:0">+ off-spec</span> = other specs the player signed up with this week</span>
+        <span class="small muted">· <span class="spec-cell off" style="margin:0">+ off-spec</span> = other specs the player signed up with this week, or their Off-spec on the Players tab</span>
       </div>
       ${!players.length ? '<p class="small muted">No players yet. They are added when you import signups, or on the Players tab.</p>'
         : !days.length ? '<p class="small muted">Add a raid day to set availability.</p>'
@@ -1106,15 +1119,17 @@ function viewPlayers() {
   </div>
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th>Role</th><th title="The raid the player prefers. Auto-fill tries to place them there, weighted by Team preference in Settings">Team</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
+    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Second spec. Auto-fill can place the player on it instead of the bench – in 10, 20 and 40-man">Off-spec</th><th title="The raid the player prefers. Auto-fill tries to place them there, weighted by Team preference in Settings">Team</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
+      const offOpts = `<option value="">None</option>` + (CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => `<option value="${k}" ${k === p.offspec ? 'selected' : ''}>${k} (${ROLE_ONE[roleOf(p.cls, k)]})</option>`).join('') : '');
       return `<tr style="${p.active === false ? 'opacity:.5' : ''}">
-        <td><span class="cls-dot" style="--cls:${clsColor(p.cls)}"></span><input type="text" value="${esc(p.name)}" data-chg="pField" data-p="${esc(p.id)}" data-f="name" style="width:150px"></td>
+        <td>${p.cls && p.spec ? roleIcon(roleOf(p.cls, p.spec)) : '<span class="muted">–</span>'}</td>
+        <td><input type="text" value="${esc(p.name)}" data-chg="pField" data-p="${esc(p.id)}" data-f="name" style="width:150px"></td>
         <td class="muted small">${esc(p.discord || '–')}</td>
-        <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="cls">${clsOpts(p.cls)}</select></td>
+        <td><select class="cls-select ${p.cls ? 'has-cls' : ''}" style="--cls:${clsColor(p.cls)}" data-chg="pField" data-p="${esc(p.id)}" data-f="cls">${clsOpts(p.cls)}</select></td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="spec">${specOpts(p.cls, p.spec)}</select></td>
-        <td>${p.cls && p.spec ? roleIcon(roleOf(p.cls, p.spec), ROLE_ONE[roleOf(p.cls, p.spec)]) : '<span class="muted">–</span>'}</td>
+        <td><select class="off-select ${p.offspec ? '' : 'muted'}" data-chg="pField" data-p="${esc(p.id)}" data-f="offspec">${offOpts}</select></td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="team" class="${p.team ? '' : 'muted'}"><option value="">None</option>${S.settings.raids.map(t => `<option value="${t.id}" ${t.id === p.team ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
         <td><input type="checkbox" ${p.prio ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="prio"></td>
         <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="active"></td>
@@ -1743,11 +1758,13 @@ const CHG = {
     const old = p[d.f];
     const who = p.name;
     p[d.f] = v;
-    if (d.f === 'cls') p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : '';
+    if (d.f === 'cls') { p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : ''; p.offspec = ''; }
+    if (d.f === 'spec' && p.offspec === v) p.offspec = '';
     const msg = {
       name: `Renamed the player ${old} to ${v}`,
       cls: `${who}: class ${old || '–'} → ${v || '–'}${p.spec ? ` (spec ${p.spec})` : ''}`,
       spec: `${who}: spec ${old || '–'} → ${v || '–'}`,
+      offspec: `${who}: off-spec ${old || 'none'} → ${v || 'none'}`,
       prio: `${who}: prio ${v ? 'on' : 'off'}`,
       team: `${who}: preferred team ${(S.settings.raids.find(t => t.id === old) || {}).name || 'none'} → ${(S.settings.raids.find(t => t.id === v) || {}).name || 'none'}`,
       active: `${who}: marked ${v ? 'active' : 'inactive'}`,

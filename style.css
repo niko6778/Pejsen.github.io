@@ -309,6 +309,9 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { font-size: 10.5px; color: var(--muted); font-weight: 700; white-space: nowrap; text-transform: uppercase; letter-spacing: .06em; }
 td input[type=text] { width: 100%; min-width: 90px; }
+/* Players: klasse-boksen i klassens farve med sort tekst */
+select.cls-select.has-cls { background: var(--cls); color: #0b0e13; border-color: transparent; font-weight: 700; }
+select.cls-select option { background: var(--card); color: var(--text); font-weight: 400; }
 .cls-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--cls); margin-right: 6px; }
 .att-cell { text-align: center; font-weight: 700; }
 .att-raid { color: var(--ok); }
