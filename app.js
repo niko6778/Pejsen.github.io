@@ -71,18 +71,25 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 5,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 6,           // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
   // Raid-skabeloner. "lockout": raids med samme lockout kan en spiller kun være i én af pr. uge.
   // day: 0 = søndag, 1 = mandag … 4 = torsdag
   raids: [
-    { id: 't10a', name: '10-man A', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't10b', name: '10-man B', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't20',  name: '20-man',   size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
+    { id: 't10a', name: '10-man A', type: 'barrow', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't10b', name: '10-man B', type: 'barrow', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't20',  name: '20-man',   type: 'hyjal',  size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
   ],
-  // 40-man raids (fanen "40-man")
+  // Raid-typer: hvert raid i spillet har sin egen størrelse, roller og buff-krav (se buffs[].modes)
+  raidTypes: [
+    { id: 'barrow', name: 'Barrow Deeps',   size: 10, tanks: 2, healers: 2 },
+    { id: 'hyjal',  name: 'Hyjal Summit',   size: 20, tanks: 2, healers: 4 },
+    { id: 'ony',    name: "Onyxia's Lair",  size: 40, tanks: 4, healers: 10 },
+  ],
+  fortyType: 'ony', // raid-typen for nye raids på 40-man-fanen
+  // 40-man raids (fanen "40-man") – bruges kun hvis raid-typen mangler
   forty: { size: 40, tanks: 4, healers: 10 },
   // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller. min = hvor mange af klassen der skal til.
   // Tilpasset WoW Forever: Battle Shout, totems, Leader of the Pack og Moonkin Aura er raid-wide,
@@ -99,8 +106,12 @@ const DEFAULT_SETTINGS = {
     { label: 'Battle Shout',                         cls: 'Warrior', specs: [], min: 1 },
     { label: 'Leader of the Pack / Moonkin Aura',    cls: 'Druid',   specs: ['Balance', 'Feral', 'Guardian'], min: 1 },
     // "Nice to have": tæller ikke i x/y buffs, og auto-fyld giver dem halv vægt
-    { label: 'Trueshot Aura (MM Hunter)',            cls: 'Hunter',  specs: ['Marksmanship'], min: 1, optional: true },
+    { label: 'Trueshot Aura (MM Hunter, ranged AP only)', cls: 'Hunter', specs: ['Marksmanship'], min: 1, optional: true },
     { label: '2nd Warlock (Curse of Recklessness)',  cls: 'Warlock', specs: [], min: 2, optional: true },
+    { label: 'Faerie Fire (armor reduction)',        cls: 'Druid',   specs: [], min: 1, modes: { barrow: 'nice', hyjal: 'need', ony: 'need' } },
+    // Onyxia: ildmodstand (raid-wide). Fire Resistance Totem bruger shamanens Fire-totem-plads.
+    { label: 'Fire Resistance Aura (Paladin)',       cls: 'Paladin', specs: [], min: 1, modes: { barrow: 'off', hyjal: 'off', ony: 'nice' } },
+    { label: 'Fire Resistance Totem (Shaman)',       cls: 'Shaman',  specs: [], min: 1, modes: { barrow: 'off', hyjal: 'off', ony: 'nice' } },
   ],
   benchBonus: 30,   // auto-fyld: ekstra point pr. gang spilleren har siddet på bænk de sidste 4 uger
   prioBonus: 50,    // auto-fyld: ekstra point til spillere markeret "Prio"
@@ -248,6 +259,44 @@ function migrate(st) {
     if (!set.buffs.some(b => b.cls === 'Warlock' && b.min === 2)) set.buffs.push({ label: '2nd Warlock (Curse of Recklessness)', cls: 'Warlock', specs: [], min: 2, optional: true });
     set.v = 5;
   }
+  if (set.v < 6) {
+    // Raid-typer (Barrow Deeps / Hyjal Summit / Onyxia's Lair) med hver sin opsætning
+    if (!set.raidTypes) set.raidTypes = clone(DEFAULT_SETTINGS.raidTypes);
+    const ony = set.raidTypes.find(t => t.id === 'ony');
+    if (ony && set.forty) Object.assign(ony, { size: set.forty.size, tanks: set.forty.tanks, healers: set.forty.healers });
+    set.fortyType = set.fortyType || 'ony';
+    const typeBySize = n => (set.raidTypes.find(t => t.size === +n) || set.raidTypes[0]).id;
+    for (const t of set.raids) if (!t.type) t.type = typeBySize(t.size);
+    // Buffs: "nice to have" bliver til en indstilling pr. raid-type; Salvation findes ikke; Trueshot = kun ranged AP
+    for (const b of set.buffs) {
+      if (b.label === 'Trueshot Aura (MM Hunter)') b.label = 'Trueshot Aura (MM Hunter, ranged AP only)';
+      if (!b.modes) b.modes = Object.fromEntries(set.raidTypes.map(t => [t.id, b.optional ? 'nice' : 'need']));
+    }
+    set.buffs = set.buffs.filter(b => !/salvation/i.test(b.label));
+    for (const nb of DEFAULT_SETTINGS.buffs.filter(b => b.modes)) {
+      if (!set.buffs.some(b => b.label === nb.label)) set.buffs.push(clone(nb));
+    }
+    // Eksisterende raids får en type ud fra deres skabelon eller størrelse
+    const tplType = Object.fromEntries(set.raids.map(t => [t.id, t.type]));
+    for (const w of [...Object.values(st.weeks), ...Object.values(st.forty.weeks)]) {
+      for (const r of w.raids) if (!r.type) r.type = r.forty ? set.fortyType : (tplType[r.tpl] || typeBySize(r.size));
+    }
+    set.v = 6;
+  }
+}
+
+// Raid-typens størrelse og roller lægges på en skabelon, før et raid oprettes
+function withType(tpl, st = S) {
+  const ty = st.settings.raidTypes && st.settings.raidTypes.find(x => x.id === tpl.type);
+  return ty ? { ...tpl, size: ty.size, tanks: ty.tanks, healers: ty.healers } : tpl;
+}
+const typeOf = r => (S.settings.raidTypes || []).find(t => t.id === r.type);
+// Hvilke buffs gælder for et raid: "need" (nødvendig), "nice" (nice to have) eller "off" (skjult) pr. raid-type
+function raidBuffs(r) {
+  return S.settings.buffs
+    .map(b => ({ ...b, mode: (b.modes && b.modes[r.type]) || (b.optional ? 'nice' : 'need') }))
+    .filter(b => b.mode !== 'off')
+    .map(b => ({ ...b, optional: b.mode === 'nice' }));
 }
 
 // Tilmeldinger for en raid-dag, inkl. de ændringer officerer har lavet i Availability
@@ -276,7 +325,7 @@ function createWeek(wid, st = S) {
   for (const tpl of st.settings.raids) {
     const date = addDays(wid, (tpl.day - st.settings.resetDay + 7) % 7);
     if (!w.days.some(d => d.date === date)) w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
-    w.raids.push(newRaid(tpl, date));
+    w.raids.push(newRaid(withType(tpl, st), date));
   }
   w.days.sort((a, b) => a.date.localeCompare(b.date));
   st.weeks[wid] = w;
@@ -299,7 +348,8 @@ function syncAll() { for (const w of [...Object.values(S.weeks), ...Object.value
 // Et 40-man raid på en dato
 function newFortyRaid(date) {
   const f = S.settings.forty;
-  const r = newRaid({ id: 't40', name: '40-man', size: f.size, tanks: f.tanks, healers: f.healers, lockout: '40' }, date);
+  const ty = (S.settings.raidTypes || []).find(t => t.id === S.settings.fortyType);
+  const r = newRaid(withType({ id: 't40', name: ty ? ty.name : '40-man', type: ty ? ty.id : '', size: f.size, tanks: f.tanks, healers: f.healers, lockout: '40' }), date);
   r.forty = true;
   return r;
 }
@@ -493,7 +543,7 @@ function raidPool(wid, r) {
 function newRaid(tpl, date) {
   return {
     id: uid(), tpl: tpl.id, name: tpl.name, size: +tpl.size, tanks: +tpl.tanks, healers: +tpl.healers,
-    lockout: tpl.lockout || tpl.id, date, eventId: '', eventTitle: '', signups: [], roster: [], done: false,
+    type: tpl.type || '', lockout: tpl.lockout || tpl.id, date, eventId: '', eventTitle: '', signups: [], roster: [], done: false,
   };
 }
 function tplDate(wid, tpl) { return addDays(wid, (tpl.day - S.settings.resetDay + 7) % 7); }
@@ -571,7 +621,7 @@ function roleCounts(r) {
 }
 const buffMatch = (b, c, s) => c === b.cls && (!b.specs.length || b.specs.includes(s));
 function buffStatus(r) {
-  return S.settings.buffs.map(b => {
+  return raidBuffs(r).map(b => {
     const n = r.roster.filter(e => buffMatch(b, e.c, e.s)).length;
     return { ...b, n, ok: n >= b.min };
   });
@@ -674,7 +724,7 @@ function autofill(wid, r) {
         if (need[role] !== undefined && count(role) >= need[role]) return; // ingen ekstra tanks/healers
         let sc = c.base - i * 20;                                          // main spec foretrækkes
         sc -= roster.filter(e => e.c === o.c && e.s === o.s).length * 15;  // variation
-        for (const b of S.settings.buffs) {
+        for (const b of raidBuffs(r)) {
           if (buffMatch(b, o.c, o.s) && roster.filter(e => buffMatch(b, e.c, e.s)).length < b.min) sc += b.optional ? buffW / 2 : buffW;
         }
         if (sc > bestScore) { bestScore = sc; best = c; bestOpt = o; }
@@ -1008,6 +1058,7 @@ function raidCard(wid, r, extra = '') {
   <section class="card raid ${r.done ? 'done' : ''}">
     <div class="raid-head">
       <input class="raid-name" type="text" value="${esc(r.name)}" data-chg="raidName" data-raid="${r.id}">
+      <select class="raid-type" data-chg="raidType" data-raid="${r.id}" title="Raid type: decides size, tanks, healers and which buffs are needed">${!typeOf(r) ? '<option value="">Choose raid…</option>' : ''}${(S.settings.raidTypes || []).map(t => `<option value="${t.id}" ${t.id === r.type ? 'selected' : ''}>${esc(t.name)} (${t.size})</option>`).join('')}</select>
       <select data-chg="raidDate" data-raid="${r.id}">${[...new Set([r.date, ...boxOf(r)[wid].days.map(d => d.date)])].sort().map(dt => `<option value="${dt}" ${dt === r.date ? 'selected' : ''}>${esc(fmtDay(dt))} · ${esc(dayTime(wid, dt, boxOf(r)))}</option>`).join('')}</select>
       <span class="pill ${sizeCls} mono">${full}/${r.size}</span>
       <span class="small muted">${counts.Tank} tanks · ${counts.Healer} healers · ${counts.Melee} melee · ${counts.Ranged} ranged</span>
@@ -1132,38 +1183,47 @@ function viewSettings() {
   </div>
 
   <div class="card table-wrap">
-    <div class="row" style="margin-bottom:10px"><h3>Raid templates</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Add</button></div>
-    <p class="small muted" style="margin-top:0">Used when you create new raids. A player can only be in one raid per <b>lockout</b> each week.</p>
-    <table><thead><tr><th>Name</th><th>Size</th><th>Tanks</th><th>Healers</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
+    <div class="row" style="margin-bottom:10px"><h3>Raid types</h3><span class="spacer"></span><button class="btn small" data-act="addRaidType">＋ Add raid</button></div>
+    <p class="small muted" style="margin-top:0">One row per raid in the game. Each raid type has its own size and roles, and its own buffs in the table below.
+      Changes apply to new raids and when you pick a raid type on a raid card.</p>
+    <table><thead><tr><th>Raid</th><th>Size</th><th>Tanks</th><th>Healers</th><th></th></tr></thead>
+    <tbody>${(st.raidTypes || []).map((t, i) => `<tr>
+      <td><input type="text" value="${esc(t.name)}" data-chg="typeField" data-i="${i}" data-f="name"></td>
+      <td><input type="number" value="${t.size}" data-chg="typeField" data-i="${i}" data-f="size" data-num="1" style="width:70px"></td>
+      <td><input type="number" value="${t.tanks}" data-chg="typeField" data-i="${i}" data-f="tanks" data-num="1" style="width:60px"></td>
+      <td><input type="number" value="${t.healers}" data-chg="typeField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
+      <td><button class="btn small danger" data-act="delRaidType" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
+    <div class="row" style="margin-top:12px">
+      <span class="small muted">New raids on the 40-man tab are</span>
+      <select data-chg="setting" data-f="fortyType">${(st.raidTypes || []).map(t => `<option value="${t.id}" ${t.id === st.fortyType ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
+    </div>
+  </div>
+
+  <div class="card table-wrap">
+    <div class="row" style="margin-bottom:10px"><h3>Raid templates (20 &amp; 10-man tab)</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Add</button></div>
+    <p class="small muted" style="margin-top:0">The raids created in each new week. Size and roles come from the raid type. A player can only be in one raid per <b>lockout</b> each week.</p>
+    <table><thead><tr><th>Name</th><th>Raid type</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
     <tbody>${st.raids.map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="tplField" data-i="${i}" data-f="name"></td>
-      <td><input type="number" value="${t.size}" data-chg="tplField" data-i="${i}" data-f="size" data-num="1" style="width:70px"></td>
-      <td><input type="number" value="${t.tanks}" data-chg="tplField" data-i="${i}" data-f="tanks" data-num="1" style="width:60px"></td>
-      <td><input type="number" value="${t.healers}" data-chg="tplField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
+      <td><select data-chg="tplField" data-i="${i}" data-f="type">${(st.raidTypes || []).map(ty => `<option value="${ty.id}" ${ty.id === t.type ? 'selected' : ''}>${esc(ty.name)} (${ty.size})</option>`).join('')}</select></td>
       <td><select data-chg="tplField" data-i="${i}" data-f="day" data-num="1">${DAYS.map((d, k) => `<option value="${k}" ${k === +t.day ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
       <td><input type="text" value="${esc(t.lockout)}" data-chg="tplField" data-i="${i}" data-f="lockout" style="width:80px"></td>
       <td><button class="btn small danger" data-act="delTpl" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
-  <div class="card">
-    <h3 style="margin-bottom:10px">40-man raids</h3>
-    <p class="small muted" style="margin-top:0">Used for new raids on the 40-man tab.</p>
-    <div class="row">
-      <label class="small muted">Size</label><input type="number" value="${st.forty.size}" data-chg="fortyField" data-f="size" style="width:70px">
-      <label class="small muted" style="margin-left:10px">Tanks</label><input type="number" value="${st.forty.tanks}" data-chg="fortyField" data-f="tanks" style="width:60px">
-      <label class="small muted" style="margin-left:10px">Healers</label><input type="number" value="${st.forty.healers}" data-chg="fortyField" data-f="healers" style="width:60px">
-    </div>
-  </div>
-
   <div class="card table-wrap">
     <div class="row" style="margin-bottom:10px"><h3>Buffs to check</h3><span class="spacer"></span><button class="btn small" data-act="addBuff">＋ Add</button></div>
-    <table><thead><tr><th>Name</th><th>Class</th><th>Specs (comma, empty = all)</th><th>Need</th><th title="Nice to have: shown in grey when missing, does not count in x/y buffs, half weight in auto-fill">Nice to have</th><th></th></tr></thead>
+    <p class="small muted" style="margin-top:0">For each raid type: <b>Needed</b> counts in "x/y buffs" and is red when missing. <b>Nice</b> is grey when missing and has half weight in auto-fill. <b>Off</b> is not shown for that raid.</p>
+    <table><thead><tr><th>Name</th><th>Class</th><th>Specs (comma, empty = all)</th><th>Need</th>${(st.raidTypes || []).map(t => `<th>${esc(t.name)}</th>`).join('')}<th></th></tr></thead>
     <tbody>${st.buffs.map((b, i) => `<tr>
       <td><input type="text" value="${esc(b.label)}" data-chg="buffField" data-i="${i}" data-f="label"></td>
       <td>${clsSel(b.cls, i)}</td>
       <td><input type="text" value="${esc(b.specs.join(', '))}" data-chg="buffField" data-i="${i}" data-f="specs"></td>
       <td><input type="number" value="${b.min}" data-chg="buffField" data-i="${i}" data-f="min" data-num="1" style="width:60px"></td>
-      <td><input type="checkbox" ${b.optional ? 'checked' : ''} data-chg="buffField" data-i="${i}" data-f="optional"></td>
+      ${(st.raidTypes || []).map(t => {
+        const m = (b.modes && b.modes[t.id]) || (b.optional ? 'nice' : 'need');
+        return `<td><select class="mode-${m}" data-chg="buffMode" data-i="${i}" data-t="${t.id}">${[['need', 'Needed'], ['nice', 'Nice'], ['off', 'Off']].map(([v, l]) => `<option value="${v}" ${v === m ? 'selected' : ''}>${l}</option>`).join('')}</select></td>`;
+      }).join('')}
       <td><button class="btn small danger" data-act="delBuff" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
@@ -1550,9 +1610,31 @@ const ACT = {
   },
 
   // Indstillinger
-  addTpl() { S.settings.raids.push({ id: 't' + uid(), name: 'New raid', size: 20, tanks: 2, healers: 4, day: 3, lockout: 'new' }); commit('Added raid template'); },
+  addTpl() { S.settings.raids.push({ id: 't' + uid(), name: 'New raid', type: S.settings.raidTypes[0].id, size: 20, tanks: 2, healers: 4, day: 4, lockout: 'new' }); commit('Added raid template'); },
   delTpl(d) { const [t] = S.settings.raids.splice(+d.i, 1); commit(`Deleted the template ${t.name}`); },
-  addBuff() { S.settings.buffs.push({ label: 'New buff', cls: 'Warrior', specs: [], min: 1 }); commit('Added buff'); },
+  addBuff() { S.settings.buffs.push({ label: 'New buff', cls: 'Warrior', specs: [], min: 1, modes: Object.fromEntries(S.settings.raidTypes.map(t => [t.id, 'need'])) }); commit('Added buff'); },
+  addRaidType() {
+    const id = 'rt' + uid();
+    S.settings.raidTypes.push({ id, name: 'New raid', size: 40, tanks: 4, healers: 10 });
+    // Nye raids arver buff-krav: nødvendige buffs er "Needed", resten "Nice"
+    for (const b of S.settings.buffs) {
+      b.modes = b.modes || {};
+      b.modes[id] = Object.values(b.modes).includes('need') || !b.optional ? 'need' : 'nice';
+    }
+    commit('Added raid type "New raid"');
+  },
+  async delRaidType(d) {
+    const t = S.settings.raidTypes[+d.i];
+    const used = [...Object.values(S.weeks), ...Object.values(S.forty.weeks)].flatMap(w => w.raids).filter(r => r.type === t.id).length;
+    if (S.settings.raidTypes.length === 1) { toast('Keep at least one raid type'); return; }
+    if (!await ask(`Delete the raid type ${t.name}?${used ? ` ${used} raid${used > 1 ? 's use' : ' uses'} it – they keep their size, and you can pick another raid type on their cards.` : ''}`, 'Delete')) return;
+    S.settings.raidTypes.splice(+d.i, 1);
+    const first = S.settings.raidTypes[0].id;
+    for (const tpl of S.settings.raids) if (tpl.type === t.id) tpl.type = first;
+    if (S.settings.fortyType === t.id) S.settings.fortyType = (S.settings.raidTypes.find(x => x.size >= 40) || S.settings.raidTypes[0]).id;
+    for (const b of S.settings.buffs) if (b.modes) delete b.modes[t.id];
+    commit(`Deleted raid type ${t.name}`);
+  },
   delBuff(d) { const [b] = S.settings.buffs.splice(+d.i, 1); commit(`Deleted the buff ${b.label}`); },
   exportData() {
     const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
@@ -1603,11 +1685,22 @@ const CHG = {
     let date = tplDate(UI.wid, tpl);
     if (w.days.length && !w.days.some(x => x.date === date)) date = w.days[0].date;
     if (!w.days.length) w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
-    const r = newRaid(tpl, date);
+    const r = newRaid(withType(tpl), date);
     w.raids.push(r);
     commit(`Created ${r.name} (${fmtDay(r.date)})`);
   },
   raidName(d, el) { const { r } = raidOf(d); const old = r.name; r.name = el.value.trim() || old; commit(`Renamed ${old} to ${r.name}`); },
+  async raidType(d, el) {
+    const { r } = raidOf(d);
+    const ty = S.settings.raidTypes.find(t => t.id === el.value);
+    if (!ty) return;
+    const extra = r.roster.length > ty.size ? r.roster.length - ty.size : 0;
+    if (extra && !await ask(`${ty.name} is ${ty.size}-man, but ${r.name} has ${r.roster.length} players. The last ${extra} placed are removed from the roster.`, 'Change')) { render(); return; }
+    const old = typeOf(r);
+    r.type = ty.id; r.size = ty.size; r.tanks = ty.tanks; r.healers = ty.healers;
+    if (extra) r.roster = r.roster.slice(0, ty.size);
+    commit(`${r.name} (${fmtDay(r.date)}): raid ${old ? old.name : 'none'} → ${ty.name}`);
+  },
   raidDate(d, el) {
     if (!el.value) return;
     const found = raidOf(d);
@@ -1665,9 +1758,24 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', buffWeight: 'Buff weight', teamWeight: 'Team preference' }[d.f] || d.f;
-    const show = x => d.f === 'resetDay' ? DAYS[x] : x;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
+  },
+  typeField(d, el) {
+    const t = S.settings.raidTypes[+d.i];
+    const old = t[d.f];
+    t[d.f] = d.num ? +el.value : el.value.trim() || old;
+    commit(`Raid type ${d.f === 'name' ? old : t.name}: ${d.f} ${old} → ${t[d.f]}`);
+  },
+  buffMode(d, el) {
+    const b = S.settings.buffs[+d.i];
+    const t = S.settings.raidTypes.find(x => x.id === d.t);
+    b.modes = b.modes || Object.fromEntries(S.settings.raidTypes.map(x => [x.id, b.optional ? 'nice' : 'need']));
+    const old = b.modes[d.t];
+    b.modes[d.t] = el.value;
+    const L = { need: 'needed', nice: 'nice to have', off: 'off' };
+    commit(`Buff ${b.label} in ${t.name}: ${L[old] || old} → ${L[el.value]}`);
   },
   fortyField(d, el) {
     const f = S.settings.forty;
@@ -1680,7 +1788,7 @@ const CHG = {
     const old = t[d.f];
     const name = t.name;
     t[d.f] = d.num ? +el.value : el.value;
-    const show = x => d.f === 'day' ? DAYS[x] : x;
+    const show = x => d.f === 'day' ? DAYS[x] : d.f === 'type' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Raid template ${name}: ${d.f} ${show(old)} → ${show(t[d.f])}`);
   },
   buffField(d, el) {

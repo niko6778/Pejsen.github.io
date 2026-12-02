@@ -226,6 +226,10 @@ select.avail { width: 118px; font-size: 12px; padding: 3px 6px; background: var(
 .raid-name { font-weight: 800; font-size: 16px; border: 1px solid transparent !important; background: none !important; padding: 2px 4px; width: 130px; }
 .raid-name:hover, .raid-name:focus { border-color: var(--line-2) !important; }
 .raid.done { opacity: .85; }
+.raid-type { font-weight: 600; }
+select.mode-need { color: var(--ok); }
+select.mode-nice { color: var(--warn); }
+select.mode-off { color: var(--muted); }
 .raid-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .raid-sub { margin-top: 4px; }
 
