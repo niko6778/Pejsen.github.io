@@ -1242,9 +1242,11 @@ function viewSettings() {
       <td><button class="btn small danger" data-act="delBuff" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
+  ${accessCard()}
+
   <div class="card">
     <h3 style="margin-bottom:10px">Backup</h3>
-    <p class="small muted" style="margin-top:0">Your data only lives in this browser. Download a backup now and then, and use it to move your data to another computer.</p>
+    <p class="small muted" style="margin-top:0">Save everything (players, weeks, attendance, settings) as a file now and then. Restoring replaces what is here now – for all raid leaders when you are signed in.</p>
     <div class="row">
       <button class="btn primary" data-act="exportData">Save backup</button>
       <button class="btn" data-act="copyData">Show backup as text</button>
@@ -1899,6 +1901,7 @@ const CLOUD = {
   // false hvis Firebase-scripts ikke kunne hentes, eller hvis adressen indeholder ?offline (til test uden at røre de fælles data)
   enabled: typeof firebase !== 'undefined' && !/[?&]offline\b/.test(location.search),
   user: null, ref: null, ready: false, loaded: false,
+  officers: null, officersError: '', // adgangslisten (/officers i databasen)
   rev: 0, lastJson: null, connected: false, error: '',
 };
 
@@ -1987,9 +1990,20 @@ function startCloud() {
   firebase.database().ref('.info/connected').on('value', s => { CLOUD.connected = !!s.val(); setSyncStatus(); });
   firebase.auth().onAuthStateChanged(user => {
     if (CLOUD.ref) { CLOUD.ref.off(); CLOUD.ref = null; }
+    firebase.database().ref('officers').off();
+    CLOUD.officers = null; CLOUD.officersError = '';
     CLOUD.user = user; CLOUD.ready = false; CLOUD.loaded = false; CLOUD.error = '';
     setSyncStatus(); renderGate();
     if (!user) return;
+    // Adgangslisten: hvem (ud over ejeren) må se og rette rosteret
+    firebase.database().ref('officers').on('value', s => {
+      CLOUD.officers = s.val() || {}; CLOUD.officersError = '';
+      if (UI.tab === 'settings') safeRender();
+    }, err => {
+      CLOUD.officers = null;
+      CLOUD.officersError = /permission/i.test(err.message) ? 'rules' : err.message;
+      if (UI.tab === 'settings') safeRender();
+    });
     CLOUD.ref = firebase.database().ref('roster');
     CLOUD.ref.on('value', snap => {
       const v = snap.val();
@@ -2026,6 +2040,52 @@ ACT.signIn = async () => {
   catch (e) { if (!/popup-closed|cancelled/.test(e.code || '')) toast('Sign-in failed: ' + e.message); }
 };
 ACT.signOut = () => { firebase.auth().signOut(); };
+
+// Adgang: mails gemmes som nøgler i /officers, hvor "." er byttet ud med "," (Firebase tillader ikke punktum i nøgler)
+const officerKey = email => email.trim().toLowerCase().replace(/\./g, ',');
+const officerEmail = key => key.replace(/,/g, '.');
+ACT.addOfficer = async () => {
+  const el = $('officer-email');
+  const email = (el.value || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('Write a Google email address, e.g. name@gmail.com'); return; }
+  try {
+    await firebase.database().ref('officers/' + officerKey(email)).set(true);
+    commit(`Access: ${email} can now see and edit the roster`);
+    toast(`${email} added – they can sign in now`);
+  } catch (e) { toast('Could not add: ' + e.message); }
+};
+ACT.removeOfficer = async d => {
+  const email = officerEmail(d.key);
+  const self = CLOUD.user && CLOUD.user.email.toLowerCase() === email;
+  if (!await ask(`Remove ${email}'s access to the roster?${self ? ' This is you – you lose access unless you are the owner.' : ''}`, 'Remove')) return;
+  try {
+    await firebase.database().ref('officers/' + d.key).remove();
+    commit(`Access: removed ${email}`);
+  } catch (e) { toast('Could not remove: ' + e.message); }
+};
+
+// Settings-kortet "Access"
+function accessCard() {
+  if (!CLOUD.enabled || !CLOUD.user) {
+    return `<div class="card"><h3 style="margin-bottom:6px">Access</h3><p class="small muted" style="margin:0">Sign in to manage who can see and edit the roster.</p></div>`;
+  }
+  const list = Object.keys(CLOUD.officers || {}).filter(k => CLOUD.officers[k]).map(officerEmail).sort();
+  const body = CLOUD.officersError === 'rules'
+    ? `<p class="error" style="margin:0">The database rules are not updated yet, so the list cannot be read. Paste the new rules in Firebase (Realtime Database → Rules) and reload the page.</p>`
+    : CLOUD.officersError ? `<p class="error" style="margin:0">${esc(CLOUD.officersError)}</p>`
+    : `${list.length ? `<table><tbody>${list.map(e => `<tr><td>${esc(e)}${CLOUD.user.email.toLowerCase() === e ? ' <span class="pill info">you</span>' : ''}</td>
+          <td style="text-align:right"><button class="btn small danger" data-act="removeOfficer" data-key="${esc(officerKey(e))}">Remove</button></td></tr>`).join('')}</tbody></table>`
+        : '<p class="small muted">Nobody added yet.</p>'}
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="officer-email" placeholder="name@gmail.com" style="width:260px">
+        <button class="btn primary" data-act="addOfficer">＋ Give access</button>
+      </div>`;
+  return `<div class="card">
+    <h3 style="margin-bottom:6px">Access</h3>
+    <p class="small muted" style="margin-top:0">Raid leaders who can sign in with Google and see and edit the shared roster. The guild owner always has access.</p>
+    ${body}
+  </div>`;
+}
 
 // Tema
 (function initTheme() {
