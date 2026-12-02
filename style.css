@@ -233,6 +233,7 @@ select.avail { width: 118px; font-size: 12px; padding: 3px 6px; background: var(
 .buff.ok { color: var(--muted); }
 .buff.ok::first-letter { color: var(--ok); }
 .buff.bad { background: var(--bad-bg); color: var(--bad); padding: 0 6px; border-radius: 5px; }
+.buff.opt { color: var(--muted); opacity: .75; font-style: italic; }
 
 /* Plan the week: valg af dage */
 .plan-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
