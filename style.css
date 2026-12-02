@@ -319,6 +319,8 @@ td input[type=text] { width: 100%; min-width: 90px; }
 .off-chip:hover { opacity: 1; border-color: var(--muted); }
 .off-chip.on { opacity: 1; border-style: solid; border-color: var(--warn); background: var(--warn-bg); color: var(--text); font-weight: 600; }
 .raid-team { font-weight: 600; }
+.team-sels { display: flex; flex-direction: column; gap: 4px; }
+.team-sels select { font-size: 12px; padding: 3px 6px; }
 
 /* Players: hold-oversigt 40 → 20 → 10 */
 .team-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--card-2); }

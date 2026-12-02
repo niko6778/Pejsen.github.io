@@ -320,22 +320,21 @@ function migrate(st) {
 // Hold-kategori ud fra raidets størrelse: '10', '20' eller null (40-man har ingen hold)
 const teamCat = r => (r.size <= 10 ? '10' : r.size <= 20 ? '20' : null);
 
-// Hold-hierarki: 40-man team → 20-man A/B → 10-man A/AA (under A) og B/BB (under B).
+// Hold-hierarki: 20-man A/B → 10-man A/AA (under A) og B/BB (under B).
 // Et 10-mands hold hører til det 20-mands hold, hvis navn det starter med (AA → A).
 function teamParent(t10) {
   return (S.settings.teams['20'] || []).filter(t => t10.startsWith(t)).sort((a, b) => b.length - a.length)[0] || '';
 }
 // Spillerens samlede hold-valg som én værdi: '', '40', '20:A', '10:AA' …
-const teamValue = p => (p.team10 ? '10:' + p.team10 : p.team20 ? '20:' + p.team20 : p.team40 ? '40' : '');
+const teamValue = p => (p.team10 ? '10:' + p.team10 : p.team20 ? '20:' + p.team20 : '');
 function setTeam(p, val) {
   const [cat, t] = val.split(':');
-  p.team40 = !!val;
+  p.team40 = false; // 40-man har ikke hold
   p.team20 = cat === '20' ? t : cat === '10' ? teamParent(t) : '';
   p.team10 = cat === '10' ? t : '';
 }
 const teamLabel = val => {
   if (!val) return 'none';
-  if (val === '40') return '40-man team';
   const [cat, t] = val.split(':');
   return `${cat}-man ${t}`;
 };
@@ -344,7 +343,6 @@ function teamOptions(cur) {
   const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
   const opt = (v, l) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
   return opt('', 'None')
-    + `<optgroup label="40-man">${opt('40', '40-man team')}</optgroup>`
     + `<optgroup label="20-man">${t20.map(t => opt('20:' + t, `20-man ${t}`)).join('')}</optgroup>`
     + `<optgroup label="10-man">${t10.map(t => opt('10:' + t, `10-man ${t}${teamParent(t) ? ` (20-man ${teamParent(t)})` : ''}`)).join('')}</optgroup>`;
 }
@@ -762,7 +760,7 @@ function autofill(wid, r) {
   const teamScore = pid => {
     const p = S.players[pid];
     if (!p || !teamW) return 0;
-    if (!cat) return p.team40 ? teamW : 0; // 40-man: plus til dem på 40-mands holdet
+    if (!cat) return 0; // 40-man har ingen hold
     const t = p['team' + cat];
     if (!t) return 0;
     return t === r.team ? teamW : sameLockTeams.includes(t) ? -teamW : 0;
@@ -1191,11 +1189,11 @@ function viewPlayers() {
   ${teamOverview()}
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="One team per player: 40-man team → 20-man A/B → 10-man A/AA/B/BB. A 10-man team also puts the player on its 20-man team and on the 40-man team. Auto-fill prefers players on the raid's team, weighted by Team preference in Settings">Team</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
+    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. Auto-fill prefers players on the raid's team, weighted by Team preference in Settings">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
       const offBtns = CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => { const on = (p.offspecs || []).includes(k); return `<button class="off-chip ${on ? 'on' : ''}" data-act="toggleOffspec" data-p="${esc(p.id)}" data-s="${k}" title="${on ? 'Remove' : 'Add'} ${k} (${ROLE_ONE[roleOf(p.cls, k)]}) as off-spec">${roleIcon(roleOf(p.cls, k))}${esc(shortSpec(k))}</button>`; }).join('') : '<span class="muted">–</span>';
-      const teamSel = `<select class="team-select ${teamValue(p) ? '' : 'muted'}" data-chg="pTeam" data-p="${esc(p.id)}">${teamOptions(teamValue(p))}</select>`;
+      const teamSel = cat => `<select class="team-select ${p['team' + cat] ? '' : 'muted'}" data-chg="pField" data-p="${esc(p.id)}" data-f="team${cat}" title="${cat}-man team"><option value="">${cat}-man: none</option>${(S.settings.teams[cat] || []).map(t => `<option value="${esc(t)}" ${t === p['team' + cat] ? 'selected' : ''}>${cat}-man ${esc(t)}</option>`).join('')}</select>`;
       return `<tr style="${p.active === false ? 'opacity:.5' : ''}">
         <td>${p.cls && p.spec ? roleIcon(roleOf(p.cls, p.spec)) : '<span class="muted">–</span>'}</td>
         <td><input type="text" value="${esc(p.name)}" data-chg="pField" data-p="${esc(p.id)}" data-f="name" style="width:150px"></td>
@@ -1203,7 +1201,7 @@ function viewPlayers() {
         <td><select class="cls-select ${p.cls ? 'has-cls' : ''}" style="--cls:${clsColor(p.cls)}" data-chg="pField" data-p="${esc(p.id)}" data-f="cls">${clsOpts(p.cls)}</select></td>
         <td><select data-chg="pField" data-p="${esc(p.id)}" data-f="spec">${specOpts(p.cls, p.spec)}</select></td>
         <td><div class="off-chips">${offBtns}</div></td>
-        <td>${teamSel}</td>
+        <td><div class="team-sels">${teamSel('20')}${teamSel('10')}</div></td>
         <td><input type="checkbox" ${p.prio ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="prio"></td>
         <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="active"></td>
         <td><input type="text" value="${esc(p.note || '')}" data-chg="pField" data-p="${esc(p.id)}" data-f="note"></td>
@@ -1214,7 +1212,7 @@ function viewPlayers() {
   </div>`;
 }
 
-// Oversigt over holdene: 40-man → 20-man → 10-man, med antal og roller
+// Oversigt over holdene: 20-man → 10-man, med antal og roller
 function teamOverview() {
   const ps = Object.values(S.players).filter(p => p.active !== false);
   const roles = list => {
@@ -1225,19 +1223,15 @@ function teamOverview() {
   const box = (label, list, sub = '') => `<div class="team-box">
       <div class="row"><b>${esc(label)}</b><span class="pill">${list.length}</span><span class="spacer"></span><span class="team-roles">${roles(list)}</span></div>${sub}</div>`;
   const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
-  const in40 = ps.filter(p => p.team40);
-  if (!in40.length) return '';
-  const free40 = in40.filter(p => !p.team20).length;
-  const tree = t20.map(a => {
-    const subs = t10.filter(t => teamParent(t) === a);
-    const in20 = ps.filter(p => p.team20 === a);
-    const free = in20.filter(p => !p.team10).length;
-    return box(`20-man ${a}`, in20, `<div class="team-subs">${subs.map(t => box(`10-man ${t}`, ps.filter(p => p.team10 === t))).join('')}</div>
-      ${free ? `<div class="small muted">${free} on 20-man ${esc(a)} without a 10-man team</div>` : ''}`);
-  }).join('');
+  if (!ps.some(p => p.team20 || p.team10)) return '';
+  const no20 = ps.filter(p => !p.team20).length, no10 = ps.filter(p => !p.team10).length;
+  const row = (cat, list) => `<div class="label" style="margin:10px 0 6px">${cat}-man teams</div>
+    <div class="team-subs" style="margin-top:0">${list.map(t => box(`${cat}-man ${t}`, ps.filter(p => p['team' + cat] === t))).join('')}</div>`;
   return `<section class="card">
-    <h3 style="margin-bottom:8px">Teams</h3>
-    ${box('40-man team', in40, `<div class="team-tree">${tree}</div>${free40 ? `<div class="small muted">${free40} on the 40-man team without a 20-man team</div>` : ''}`)}
+    <h3 style="margin-bottom:2px">Teams</h3>
+    ${row('20', t20)}
+    ${row('10', t10)}
+    <div class="small muted" style="margin-top:8px">${no20} active without a 20-man team · ${no10} without a 10-man team</div>
   </section>`;
 }
 
@@ -1296,7 +1290,7 @@ function viewSettings() {
       <label>Teams</label><span class="row" style="gap:14px">
         <span><span class="small muted">20-man</span> <input type="text" value="${esc((st.teams['20'] || []).join(', '))}" data-chg="teamsField" data-cat="20" style="width:120px"></span>
         <span><span class="small muted">10-man</span> <input type="text" value="${esc((st.teams['10'] || []).join(', '))}" data-chg="teamsField" data-cat="10" style="width:160px"></span>
-        <span class="small muted">comma-separated. One 40-man team splits into the 20-man teams, and each 10-man team belongs to the 20-man team its name starts with (AA → A). Pick a team on each raid card and one team per player on the Players tab.</span></span>
+        <span class="small muted">comma-separated. Pick a team on each raid card, and each player's 20-man and 10-man team on the Players tab.</span></span>
       <label>Team preference</label><span><input type="number" value="${st.teamWeight ?? 30}" data-chg="setting" data-f="teamWeight" data-num="1" style="width:80px"> <span class="small muted">points for placing a player in a raid with their preferred team for that size (and minus in another raid with the same lockout that has their team). <b>Lower than Buff weight</b>: the optimal setup wins over your teams. <b>Higher</b>: your teams win over a missing buff. Tanks and healers always come first. 0 turns it off.</span></span>
     </div>
   </div>
@@ -1877,7 +1871,7 @@ const CHG = {
     const old = teamValue(p);
     setTeam(p, el.value);
     const now = teamValue(p);
-    const also = p.team10 ? ` (also 20-man ${p.team20 || '–'} and the 40-man team)` : p.team20 ? ' (also the 40-man team)' : '';
+    const also = p.team10 ? ` (also 20-man ${p.team20 || '–'})` : '';
     commit(`${p.name}: team ${teamLabel(old)} → ${teamLabel(now)}${also}`);
   },
   pField(d, el) {
@@ -1910,8 +1904,6 @@ const CHG = {
   teamsField(d, el) {
     const old = (S.settings.teams[d.cat] || []).join(', ');
     S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
-    // 10-mands hold kan have fået et andet 20-mands hold: opdatér spillerne
-    for (const p of Object.values(S.players)) if (p.team10) p.team20 = teamParent(p.team10) || p.team20;
     commit(`Settings: ${d.cat}-man teams ${old || 'none'} → ${S.settings.teams[d.cat].join(', ') || 'none'}`);
   },
   typeField(d, el) {
