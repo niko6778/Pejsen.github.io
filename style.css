@@ -320,6 +320,16 @@ td input[type=text] { width: 100%; min-width: 90px; }
 .off-chip.on { opacity: 1; border-style: solid; border-color: var(--warn); background: var(--warn-bg); color: var(--text); font-weight: 600; }
 .raid-team { font-weight: 600; }
 
+/* Players: hold-oversigt 40 → 20 → 10 */
+.team-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--card-2); }
+.team-box .row { gap: 8px; }
+.team-roles { display: inline-flex; gap: 10px; }
+.team-tree { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; margin-top: 10px; }
+.team-tree > .team-box { background: var(--card); }
+.team-subs { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 8px; }
+.team-subs .team-box { background: var(--card-2); padding: 6px 8px; }
+.team-subs .team-roles { gap: 6px; font-size: 11px; }
+
 /* Players: klasse-boksen i klassens farve med sort tekst */
 select.cls-select.has-cls { background: var(--cls); color: #0b0e13; border-color: transparent; font-weight: 700; }
 select.cls-select option { background: var(--card); color: var(--text); font-weight: 400; }
