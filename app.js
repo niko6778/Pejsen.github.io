@@ -1088,6 +1088,7 @@ function viewWeek() {
     + availabilitySection(wid, w)
     + (forty ? '' : planSection(wid, w))
     + (forty ? raids.map(r => raidCard(wid, r)).join('') : raidTree(wid, raids))
+    + discordSection(wid, w)
     + `<div class="row" style="justify-content:flex-end">${forty
       ? `<button class="btn" data-act="addFortyRaid">＋ Add 40-man raid</button>`
       : `<select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>`}</div>`;
@@ -1255,7 +1256,8 @@ function weekChecklist(wid, w) {
   const sym = { ok: '✓', todo: '○', warn: '!' };
   return `
     <div class="week-status">
-      <div class="row" style="margin-bottom:8px"><div class="label" style="margin:0">This week</div><span class="spacer"></span><span class="small muted">${done} of ${items.length} done</span></div>
+      <div class="row" style="margin-bottom:8px"><div class="label" style="margin:0">This week</div><span class="spacer"></span>
+        <span class="small muted">${done} of ${items.length} done</span></div>
       <div class="pills">${items.map(([st, t, act]) => act
         ? `<button class="pill ${st} clickable" data-act="${act}">${sym[st]} ${esc(t)}</button>`
         : `<span class="pill ${st}">${sym[st]} ${esc(t)}</span>`).join('')}</div>
@@ -1716,6 +1718,7 @@ function viewSettings() {
   </div>
 
   ${raidHelperCard()}
+  ${discordCard()}
   ${accessCard()}
 
   <div class="card">
@@ -1985,6 +1988,40 @@ const ACT = {
     delete WK()[wid];
     if (past) UI.autoWeek = true; else { createWeek(wid); UI.wid = wid; }
     commit(`${past ? 'Removed' : 'Reset'} ${weekLabel(wid)} (${weekSpan(wid)})`);
+  },
+  async previewSetups() {
+    const w = WK()[UI.wid];
+    if (!w || !setupRows(w).length) return toast('No rosters to show yet');
+    const url = URL.createObjectURL(await setupImage(UI.wid, w));
+    window.open(url, '_blank');
+  },
+  // mode "text": announcement med tags af alle i rosterne. mode "image": kun billedet af setups.
+  async postDiscord(d) {
+    const w = WK()[UI.wid];
+    const hook = S.settings.discordHook;
+    const image = d.mode === 'image';
+    if (!hook) return toast('Add the Discord webhook first: Settings → Discord');
+    if (!w || !setupRows(w).length) return toast('No rosters to post yet');
+    const raids = setupRows(w).flat();
+    const tagged = new Set(raids.flatMap(r => r.roster.map(e => e.p)).filter(isDiscordId)).size;
+    const q = image
+      ? `Post the screenshot of the ${weekLabel(UI.wid)} setups (${raids.map(r => r.name).join(', ')}) in the Discord channel? Nobody is tagged.`
+      : `Send the ${weekLabel(UI.wid)} announcement to the raiders in the Discord channel? ${tagged} players are tagged, raid by raid (${raids.map(r => r.name).join(', ')}).${w.posted ? ' It has already been sent once this week.' : ''}`;
+    if (!await ask(q, image ? 'Post screenshot' : 'Send', false)) return;
+    toast('Posting to Discord…');
+    try {
+      if (image) {
+        await postToHook(hook, `📸 **${weekLabel(UI.wid)} raid setups** (${weekSpan(UI.wid)})`, await setupImage(UI.wid, w), true);
+        commit(`${tabTag()}${weekLabel(UI.wid)}: screenshot of the setups posted on Discord`);
+      } else {
+        for (const m of setupMessages(UI.wid, w)) await postToHook(hook, m);
+        w.posted = true;
+        commit(`${tabTag()}${weekLabel(UI.wid)}: announcement sent on Discord (${raids.length} raids, ${tagged} players tagged)`);
+      }
+      toast('Posted on Discord ✓');
+    } catch (e) {
+      toast(`Could not post on Discord: ${e.message}`);
+    }
   },
   togglePosted() {
     const w = WK()[UI.wid];
@@ -2313,6 +2350,13 @@ const CHG = {
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
+  discordHook(d, el) {
+    const v = el.value.trim();
+    if (v && !HOOK_RE.test(v)) { el.value = S.settings.discordHook || ''; return toast('That is not a Discord webhook address – it starts with https://discord.com/api/webhooks/'); }
+    if (v === (S.settings.discordHook || '')) return;
+    S.settings.discordHook = v;
+    commit(`Settings: Discord webhook ${v ? 'saved' : 'removed'}`); // adressen skrives aldrig i loggen
+  },
   teamsField(d, el) {
     const old = (S.settings.teams[d.cat] || []).join(', ');
     S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
@@ -2403,6 +2447,122 @@ const CHG = {
 };
 
 // Ét fælles sted der lytter efter klik og ændringer (data-act / data-chg i HTML'en)
+// ---------- Discord-opslag: billede af ugens setups + tags ----------
+// Opslaget sendes gennem en Discord-webhook til signup-kanalen (Kanal-indstillinger → Integrations → Webhooks).
+// Webhook-adressen gemmes i den fælles database, som kun officerer kan læse – aldrig i koden.
+const HOOK_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
+const isDiscordId = pid => /^\d{17,20}$/.test(pid);
+
+// Ugens raids i rækker: 40-man, så 20-mans, så 10-mans (samme rækkefølge som på siden)
+function setupRows(w) {
+  const raids = sortRaids(w.raids).filter(r => r.roster.length);
+  const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
+  const rk = (list, r) => (list.indexOf(r.team) + 1) || 99;
+  return [
+    raids.filter(r => r.size > 20),
+    raids.filter(r => r.size > 10 && r.size <= 20).sort((a, b) => rk(t20, a) - rk(t20, b)),
+    raids.filter(r => r.size <= 10).sort((a, b) => rk(t10, a) - rk(t10, b)),
+  ].filter(row => row.length);
+}
+
+// Nederst på ugen: send til Discord – announcement (tags) og screenshot (billede) hver for sig
+function discordSection(wid, w) {
+  const has = setupRows(w).length;
+  const hook = !!S.settings.discordHook;
+  const off = has && hook ? '' : 'disabled';
+  return `<section class="card discord-send">
+    <div class="row">
+      <h3 style="margin:0">Discord</h3>
+      <span class="small muted">${!hook ? 'Add the channel webhook in <b>Settings → Discord</b> first.' : !has ? 'Make the rosters first.' : 'Posts in your signup channel.'}${w.posted ? ' · <b>announcement sent</b>' : ''}</span>
+      <span class="spacer"></span>
+      <button class="btn" data-act="postDiscord" data-mode="text" ${off} title="Post a message that tags every player in the rosters, raid by raid">📣 Send announcement to raiders</button>
+      <button class="btn" data-act="previewSetups" ${has ? '' : 'disabled'} title="Open the image here, without posting it">🖼 Preview</button>
+      <button class="btn primary" data-act="postDiscord" data-mode="image" ${off} title="Post only the image of the setups, no tags">📸 Post screenshot of setups</button>
+    </div>
+  </section>`;
+}
+
+// Tegn ugens setups som et PNG-billede
+function setupImage(wid, w) {
+  const COLW = 150, ROWH = 21, PAD = 12, HEAD = 46, GAP = 14, M = 18, TOP = 54;
+  const FONT = '"Segoe UI", Roboto, Arial, sans-serif';
+  const rows = setupRows(w).map(row => row.map(r => {
+    const groups = arrangeGroups(r);
+    return { r, groups, wd: groups.length * COLW + PAD * 2, ht: HEAD + 18 + 5 * ROWH + PAD };
+  }));
+  const rowW = row => row.reduce((s, b) => s + b.wd, 0) + GAP * (row.length - 1);
+  const W = Math.max(640, ...rows.map(rowW)) + M * 2;
+  const H = TOP + rows.reduce((s, row) => s + Math.max(...row.map(b => b.ht)) + GAP, 0) + M - GAP;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#10151c'; g.fillRect(0, 0, W, H);
+  g.textBaseline = 'middle';
+  g.fillStyle = '#e6ebf2'; g.font = `700 20px ${FONT}`;
+  g.fillText(`${S.settings.teamName || 'Raid'} – ${weekLabel(wid)} · ${weekSpan(wid)}`, M, M + 12);
+  const fit = (t, max) => { let s = t; while (s.length > 1 && g.measureText(s).width > max) s = s.slice(0, -1); return s === t ? t : s.slice(0, -1) + '…'; };
+  let y = TOP;
+  for (const row of rows) {
+    let x = M;
+    for (const b of row) {
+      const { r } = b;
+      g.fillStyle = '#1a212b'; g.beginPath(); g.roundRect ? g.roundRect(x, y, b.wd, b.ht, 8) : g.rect(x, y, b.wd, b.ht); g.fill();
+      g.fillStyle = '#e6ebf2'; g.font = `700 16px ${FONT}`;
+      g.fillText(r.name, x + PAD, y + 16);
+      g.fillStyle = '#8b97a8'; g.font = `12px ${FONT}`;
+      g.fillText(`${fmtDay(r.date)} · ${dayTime(wid, r.date, boxOf(r))} · ${r.roster.length}/${r.size}`, x + PAD, y + 35);
+      b.groups.forEach((members, k) => {
+        const gx = x + PAD + k * COLW, gy = y + HEAD;
+        g.fillStyle = '#8b97a8'; g.font = `700 10px ${FONT}`;
+        g.fillText(`GROUP ${k + 1}`, gx, gy + 6);
+        members.forEach((e, n) => {
+          const ry = gy + 18 + n * ROWH;
+          g.fillStyle = '#222b37'; g.fillRect(gx, ry, COLW - 8, ROWH - 3);
+          g.fillStyle = CLASS_COLOR[e.c] || '#e6ebf2'; g.fillRect(gx, ry, 3, ROWH - 3);
+          g.font = `11px ${FONT}`;
+          const spec = shortSpec(e.s);
+          const sw = g.measureText(spec).width;
+          g.fillStyle = '#8b97a8'; g.fillText(spec, gx + COLW - 12 - sw, ry + (ROWH - 3) / 2);
+          g.font = `600 12.5px ${FONT}`; g.fillStyle = CLASS_COLOR[e.c] || '#e6ebf2';
+          g.fillText(fit(pName(e.p), COLW - 26 - sw), gx + 8, ry + (ROWH - 3) / 2);
+        });
+      });
+      x += b.wd + GAP;
+    }
+    y += Math.max(...row.map(b => b.ht)) + GAP;
+  }
+  return new Promise(res => cv.toBlob(res, 'image/png'));
+}
+
+// Teksten: én linje pr. raid med tags (<@discord-id>) – delt op i beskeder under Discords grænse på 2000 tegn
+function setupMessages(wid, w) {
+  const tag = pid => (isDiscordId(pid) ? `<@${pid}>` : pName(pid));
+  // Én blok pr. raid (overskrift + tags), så et raid aldrig deles over to beskeder
+  const blocks = [`📣 **${weekLabel(wid)} raid rosters are up!** (${weekSpan(wid)}) – check which raid you are in:`]
+    .concat(setupRows(w).flat().map(r => `**${r.name}** – ${fmtDay(r.date)} ${dayTime(wid, r.date, boxOf(r))}\n${r.roster.map(e => tag(e.p)).join(' ')}`));
+  const msgs = [];
+  let cur = '';
+  for (const b of blocks) {
+    if (cur && (cur + '\n\n' + b).length > 1900) { msgs.push(cur); cur = b; } else cur = cur ? cur + '\n\n' + b : b;
+  }
+  if (cur) msgs.push(cur);
+  return msgs;
+}
+
+async function postToHook(hook, content, file, noTags) {
+  const fd = new FormData();
+  const payload = { content, allowed_mentions: { parse: noTags ? [] : ["users"] } };
+  if (file) payload.attachments = [{ id: 0, filename: 'raid-setups.png' }];
+  fd.append('payload_json', JSON.stringify(payload));
+  if (file) fd.append('files[0]', file, 'raid-setups.png');
+  const res = await fetch(hook, { method: 'POST', body: fd });
+  if (!res.ok) {
+    let why = '';
+    try { why = (await res.json()).message || ''; } catch (e) { /* tomt svar */ }
+    throw new Error(`Discord answered ${res.status}${why ? ': ' + why : ''}`);
+  }
+}
+
 // ---------- Træk og slip navneskilte ----------
 // Træk en spiller fra bænken ind i en gruppe, mellem grupper, mellem raids (fx 10-man A ↔ AA) eller tilbage på bænken.
 // Slip oven på en spiller i en fuld gruppe for at bytte plads. Grupperne fryses, når man trækker, så intet hopper rundt.
@@ -2709,6 +2869,19 @@ function raidHelperCard() {
     <div class="kv">
       <label>Signup channel</label><span><input type="text" value="${esc(st.rhChannel || '')}" data-chg="setting" data-f="rhChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">${ch ? 'only events from this channel' : 'Discord link to the channel with the signups (right-click the channel → Copy Link)'}</span></span>
       <label>Event list address</label><span><input type="text" value="${esc(st.rhProxy || '')}" data-chg="setting" data-f="rhProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px"> <span class="small muted">the Cloudflare Worker that holds the Raid-Helper API key</span></span>
+    </div>
+  </div>`;
+}
+function discordCard() {
+  const hook = S.settings.discordHook || '';
+  return `<div class="card">
+    <h3 style="margin-bottom:6px">Discord</h3>
+    <p class="small muted" style="margin:0 0 10px">At the bottom of the Raids page: <b>📣 Send announcement to raiders</b> tags the players in the rosters, raid by raid, and <b>📸 Post screenshot of setups</b> posts the image of the setups.
+      It needs a webhook for the channel: in Discord, right-click the channel → <b>Edit Channel → Integrations → Webhooks → New Webhook</b> → <b>Copy Webhook URL</b>, and paste it here.
+      It is saved in the shared database that only officers can read. Anyone with the address can post in the channel, so do not share it.</p>
+    <div class="kv">
+      <label>Channel webhook</label><span><input type="password" autocomplete="off" value="${esc(hook)}" data-chg="discordHook" placeholder="https://discord.com/api/webhooks/…" style="min-width:320px">
+        <span class="small ${hook ? '' : 'muted'}">${hook ? '✓ saved' : 'not set'}</span></span>
     </div>
   </div>`;
 }

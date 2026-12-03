@@ -392,3 +392,4 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 .chip[draggable="true"] { cursor: grab; }
 .chip.dragging { opacity: .4; }
 .group.drop-over, .bench.drop-over { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.discord-send .row { gap: 10px; flex-wrap: wrap; }
