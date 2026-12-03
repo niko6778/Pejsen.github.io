@@ -176,6 +176,21 @@ function guessChar(name) {
 }
 
 // --- Gem og hent ---
+// To-do: opgaver fra Claude til ejeren af siden (lægges ind én gang)
+const CLAUDE_TODOS = [
+  'Create the free Cloudflare Worker for Raid-Helper (code in tools/raidhelper-worker.js, with SERVER_ID and RH_KEY from /apikey) and paste its address in Settings → Raid-Helper',
+  'Paste the Discord link to the signup channel in Settings → Raid-Helper (right-click the channel → Copy Link)',
+  'Save the Warcraft Logs API key on the Log Analysis page once that page is published',
+  'After the first raid on 10 Dec: paste the Warcraft Logs link under each raid (Fetch log) and check Points and Avg parse in Attendance',
+  'Ask the other raid leaders to sign in once and check they can edit (Settings → Access)',
+];
+function seedTodos(st) {
+  if (st.todoSeed >= 1) return;
+  const at = Date.now();
+  for (const text of CLAUDE_TODOS) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false });
+  st.todoSeed = 1;
+}
+
 function normalize(s) {
   s = s || {};
   const out = {
@@ -184,6 +199,8 @@ function normalize(s) {
     players: s.players || {},
     weeks: s.weeks || {},
     log: s.log || [],
+    todos: s.todos || [],
+    todoSeed: s.todoSeed || 0,
   };
   // Ældre data: byg raid-dage ud fra raidenes datoer
   for (const w of Object.values(out.weeks)) fixWeek(w);
@@ -205,6 +222,7 @@ function normalize(s) {
   }
   for (const w of Object.values(out.forty.weeks)) { fixWeek(w); for (const r of w.raids) r.forty = true; }
   migrate(out);
+  seedTodos(out);
   return out;
 }
 function fixWeek(w) {
@@ -1006,7 +1024,9 @@ function render() {
   $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
-  const views = { week: viewWeek, forty: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings };
+  const views = { week: viewWeek, forty: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings, todo: viewTodo };
+  const tb = document.querySelector('#tabs [data-tab="todo"]');
+  if (tb) { const n = S.todos.filter(t => !t.done).length; tb.textContent = n ? `To-do (${n})` : 'To-do'; }
   $('view').innerHTML = (views[UI.tab] || viewWeek)();
   renderDialog();
   setTimeout(maybeAutoSync, 0);
@@ -1578,6 +1598,39 @@ function viewAttendance() {
     Attendance % = (raids + bench) / all raid nights since the player first showed up; raids with the same lockout in the same week count as one night.</p>`;
 }
 
+// ----- To-do -----
+// Fælles liste for officerne: hvad der skal laves eller opdateres i raid rosteren
+function whoAmI() {
+  try { if (CLOUD.user) return CLOUD.user.displayName || CLOUD.user.email.split('@')[0]; } catch (e) { /* ikke logget ind */ }
+  return 'Me';
+}
+function viewTodo() {
+  const open = S.todos.filter(t => !t.done);
+  const done = S.todos.filter(t => t.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  const when = t => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const item = t => `<div class="todo-item ${t.done ? 'done' : ''}">
+      <input type="checkbox" ${t.done ? 'checked' : ''} data-act="toggleTodo" data-id="${t.id}" title="${t.done ? 'Mark as not done' : 'Mark as done'}">
+      <div class="todo-text">
+        <div>${esc(t.text)}</div>
+        <div class="small muted">${t.for ? `<span class="pill info">for ${esc(t.for)}</span> ` : ''}added by ${esc(t.by || '?')} · ${when(t.at)}${t.done ? ` · done by ${esc(t.doneBy || '?')} ${when(t.doneAt)}` : ''}</div>
+      </div>
+      <button class="link" data-act="removeTodo" data-id="${t.id}" title="Delete this to-do">✕</button>
+    </div>`;
+  return `<div class="row" style="margin-bottom:16px"><h2>To-do</h2><span class="spacer"></span>
+      ${done.length ? '<button class="btn small" data-act="clearDoneTodos">Clear done</button>' : ''}</div>
+    <div class="card">
+      <p class="small muted" style="margin:0 0 10px">What needs to be done or updated in the raid roster. Everyone with access sees the same list.</p>
+      <div class="row todo-add">
+        <input type="text" id="todo-text" placeholder="What should be done? e.g. Add Bob as healer off-spec" style="flex:1;min-width:260px">
+        <input type="text" id="todo-for" placeholder="For (optional)" style="width:150px">
+        <button class="btn primary" data-act="addTodo">Add</button>
+      </div>
+    </div>
+    <div class="card"><h3 style="margin-bottom:8px">Open <span class="muted">(${open.length})</span></h3>
+      ${open.length ? open.map(item).join('') : '<div class="empty">Nothing to do right now.</div>'}</div>
+    ${done.length ? `<div class="card"><h3 style="margin-bottom:8px">Done <span class="muted">(${done.length})</span></h3>${done.map(item).join('')}</div>` : ''}`;
+}
+
 // ----- Log -----
 function viewLog() {
   return `<div class="row" style="margin-bottom:16px"><h2>Log</h2><span class="spacer"></span>
@@ -2097,6 +2150,34 @@ const ACT = {
     commit('All data deleted');
   },
   async clearLog() { if (await ask('Clear the whole log?')) { S.log = []; commit('Log cleared'); } },
+  // To-do
+  addTodo() {
+    const text = $('todo-text').value.trim();
+    if (!text) { toast('Write what should be done'); return; }
+    const t = { id: uid(), text, for: $('todo-for').value.trim(), by: whoAmI(), at: Date.now(), done: false };
+    S.todos.push(t);
+    commit(`To-do added: ${text}`);
+    setTimeout(() => { const i = $('todo-text'); if (i) i.focus(); }, 0);
+  },
+  toggleTodo(d) {
+    const t = S.todos.find(x => x.id === d.id);
+    if (!t) return;
+    t.done = !t.done;
+    if (t.done) { t.doneBy = whoAmI(); t.doneAt = Date.now(); } else { delete t.doneBy; delete t.doneAt; }
+    commit(`To-do ${t.done ? 'done' : 'reopened'}: ${t.text}`);
+  },
+  async removeTodo(d) {
+    const t = S.todos.find(x => x.id === d.id);
+    if (!t || !await ask(`Delete the to-do "${t.text}"?`, 'Delete')) return;
+    S.todos = S.todos.filter(x => x.id !== d.id);
+    commit(`To-do deleted: ${t.text}`);
+  },
+  async clearDoneTodos() {
+    const n = S.todos.filter(t => t.done).length;
+    if (!await ask(`Delete the ${n} done to-do${n > 1 ? 's' : ''}?`, 'Delete')) return;
+    S.todos = S.todos.filter(t => !t.done);
+    commit(`Cleared ${n} done to-do${n > 1 ? 's' : ''}`);
+  },
   async pasteData() {
     const text = await askText('Paste the backup text (JSON):');
     if (!text) return;
@@ -2320,6 +2401,7 @@ $('dialog').addEventListener('click', e => { if (e.target.id !== 'dialog') retur
 document.addEventListener('keydown', e => {
   if (UI.modal && e.key === 'Enter' && UI.modal.kind !== 'text') { e.preventDefault(); ACT.modalOk(); return; }
   if (e.key === 'Escape') { if (UI.modal) ACT.modalCancel(); else if (UI.imp) ACT.closeImport(); }
+  if (e.key === 'Enter' && !UI.modal && (e.target.id === 'todo-text' || e.target.id === 'todo-for')) { e.preventDefault(); ACT.addTodo(); }
 });
 
 // ---------- 8. Deling: fælles database (Firebase) ----------
