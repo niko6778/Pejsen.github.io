@@ -319,6 +319,18 @@ td input[type=text] { width: 100%; min-width: 90px; }
 .off-chip:hover { opacity: 1; border-color: var(--muted); }
 .off-chip.on { opacity: 1; border-style: solid; border-color: var(--warn); background: var(--warn-bg); color: var(--text); font-weight: 600; }
 .raid-team { font-weight: 600; }
+
+/* Warcraft Logs-linje på raid-kortet */
+.log-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding: 8px 10px; border: 1px dashed var(--line-2); border-radius: 8px; font-size: 12.5px; }
+
+/* Raid-træ: 40-man → 20-man → 10-man */
+.tree-split { display: flex; align-items: center; gap: 12px; margin: -6px 0 16px 18px; padding: 10px 14px; border-left: 2px solid var(--line-2); }
+.tree-arrow { font-size: 18px; color: var(--muted); }
+.tree-branch { margin-left: 18px; padding-left: 14px; border-left: 2px solid var(--line-2); margin-bottom: 18px; }
+.tree-kids { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 14px; margin-left: 18px; padding-left: 14px; border-left: 2px dashed var(--line-2); }
+.tree-kid > .card { margin-bottom: 0; }
+.tree-kid .raid-head { gap: 6px; }
+.tree-kid .raid-name { width: 100px; }
 .team-sels { display: flex; flex-direction: column; gap: 4px; }
 .team-sels select { font-size: 12px; padding: 3px 6px; }
 

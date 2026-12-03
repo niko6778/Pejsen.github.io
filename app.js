@@ -71,16 +71,21 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 8,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 9,           // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
   // Raid-skabeloner. "lockout": raids med samme lockout kan en spiller kun være i én af pr. uge.
   // day: 0 = søndag, 1 = mandag … 4 = torsdag
+  // Ugens raids som et træ: 40-man → 20-man A/B → 10-man A/AA (under A) og B/BB (under B)
   raids: [
-    { id: 't10a', name: '10-man A', type: 'barrow', team: 'A', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't10b', name: '10-man B', type: 'barrow', team: 'B', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
-    { id: 't20',  name: '20-man',   type: 'hyjal',  team: 'A', size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
+    { id: 't40',   name: '40-man',    type: 'ony',    team: '',   size: 40, tanks: 4, healers: 10, day: 4, lockout: '40' },
+    { id: 't20',   name: '20-man A',  type: 'hyjal',  team: 'A',  size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
+    { id: 't20b',  name: '20-man B',  type: 'hyjal',  team: 'B',  size: 20, tanks: 2, healers: 4, day: 1, lockout: '20' },
+    { id: 't10a',  name: '10-man A',  type: 'barrow', team: 'A',  size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't10aa', name: '10-man AA', type: 'barrow', team: 'AA', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't10b',  name: '10-man B',  type: 'barrow', team: 'B',  size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
+    { id: 't10bb', name: '10-man BB', type: 'barrow', team: 'BB', size: 10, tanks: 2, healers: 2, day: 4, lockout: '10' },
   ],
   // Raid-typer: hvert raid i spillet har sin egen størrelse, roller og buff-krav (se buffs[].modes)
   raidTypes: [
@@ -118,6 +123,8 @@ const DEFAULT_SETTINGS = {
   earlierBonus: 120, // auto-fyld: ekstra point til spillere der allerede har raidet tidligere samme uge (fx torsdag → mandag)
   buffWeight: 40,    // auto-fyld: point for at dække en manglende buff ("nice to have" giver det halve)
   teamWeight: 30,    // auto-fyld: point for spillerens foretrukne hold (Players-fanen). Under buffWeight = buffs vinder
+  pointsPerBoss: 1,  // attendance: point pr. boss man var med til at dræbe (fra Warcraft Logs)
+  benchFactor: 1,    // attendance: bænkede får raidets antal bosser × denne faktor (1 = fuld credit)
   // Hold: hvert 10- og 20-mands raid har et hold, og spillere kan have et foretrukket hold i hver størrelse (Players-fanen)
   teams: { '20': ['A', 'B'], '10': ['A', 'AA', 'B', 'BB'] },
 };
@@ -316,6 +323,46 @@ function migrate(st) {
     }
     set.v = 8;
   }
+  if (set.v < 9) {
+    // Én samlet raid-side: 40-man → 20-man A/B → 10-man A/AA/B/BB i de samme uger
+    const def = Object.fromEntries(DEFAULT_SETTINGS.raids.map(t => [t.id, t]));
+    const t20 = set.raids.find(t => t.id === 't20');
+    if (t20 && t20.name === '20-man') t20.name = '20-man A';
+    for (const id of ['t40', 't20b', 't10aa', 't10bb']) if (!set.raids.some(t => t.id === id)) set.raids.push(clone(def[id]));
+    const order = DEFAULT_SETTINGS.raids.map(t => t.id);
+    set.raids.sort((a, b) => (order.indexOf(a.id) + 1 || 99) - (order.indexOf(b.id) + 1 || 99));
+    // 40-man raids flyttes fra deres egne uger ind i de fælles uger
+    for (const [wid, fw] of Object.entries(st.forty.weeks || {})) {
+      const w = st.weeks[wid] = st.weeks[wid] || emptyWeek();
+      for (const fd of fw.days) {
+        const d = w.days.find(x => x.date === fd.date);
+        if (!d) { w.days.push(fd); continue; }
+        // Samme dag findes: slå events sammen
+        const evs = d.events || (d.signups.length ? [{ id: d.eventId, title: d.eventTitle, signups: d.signups }] : []);
+        d.events = [...evs, ...(fd.events || [])];
+        d.signups = mergeEvents(d.events);
+        d.eventTitle = d.events.map(e => e.title).join(' + ');
+      }
+      w.days.sort((a, b) => a.date.localeCompare(b.date));
+      for (const r of fw.raids) { r.forty = false; r.tpl = r.tpl || 't40'; w.raids.push(r); }
+    }
+    st.forty.weeks = {};
+    // Kommende uger får de nye raids (eksisterende raids og rosters røres ikke)
+    const d0 = new Date(); d0.setHours(12, 0, 0, 0);
+    d0.setDate(d0.getDate() - ((d0.getDay() - set.resetDay + 7) % 7));
+    const thisWeek = isoDate(d0);
+    for (const [wid, w] of Object.entries(st.weeks)) {
+      if (wid < thisWeek) continue;
+      for (const r of w.raids) if (r.tpl === 't20' && r.name === '20-man') r.name = '20-man A';
+      for (const tpl of set.raids) {
+        if (w.raids.some(r => r.tpl === tpl.id)) continue;
+        const date = addDays(wid, (tpl.day - set.resetDay + 7) % 7);
+        if (!w.days.some(x => x.date === date)) { w.days.push(newDay(date)); w.days.sort((a, b) => a.date.localeCompare(b.date)); }
+        w.raids.push(newRaid(withType(tpl, st), date));
+      }
+    }
+    set.v = 9;
+  }
 }
 // Hold-kategori ud fra raidets størrelse: '10', '20' eller null (40-man har ingen hold)
 const teamCat = r => (r.size <= 10 ? '10' : r.size <= 20 ? '20' : null);
@@ -434,7 +481,7 @@ window.addEventListener('beforeunload', saveNow);
 // Hele appens data
 let S = normalize(loadState());
 // Midlertidig tilstand for skærmen (gemmes ikke)
-const UI = { tab: location.hash.slice(1) || 'week', weekId: resetOf(today()), fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
+const UI = { tab: (location.hash.slice(1) === 'forty' ? 'week' : location.hash.slice(1)) || 'week', weekId: resetOf(today()), fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
 // UI.wid = den viste uge på den aktive fane (hver fane husker sin egen uge)
 Object.defineProperty(UI, 'wid', {
   get() { return isForty() ? UI.fortyWeekId : UI.weekId; },
@@ -900,16 +947,142 @@ function viewWeek() {
       : `<div class="card empty"><p><b>${weekLabel(wid)} is not created yet.</b></p>
           <p>Choose it under <b>New week</b> and click <b>Create week</b>.</p></div>`);
   }
-  const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  const raids = sortRaids(w.raids);
   return head
     + (raids.length ? `<div class="summary">${raids.map(summaryCard).join('')}</div>` : '')
     + raidDaysSection(wid, w)
     + availabilitySection(wid, w)
     + (forty ? '' : planSection(wid, w))
-    + raids.map(r => raidCard(wid, r)).join('')
+    + (forty ? raids.map(r => raidCard(wid, r)).join('') : raidTree(wid, raids))
     + `<div class="row" style="justify-content:flex-end">${forty
       ? `<button class="btn" data-act="addFortyRaid">＋ Add 40-man raid</button>`
       : `<select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>`}</div>`;
+}
+
+// Del en gruppe spillere i flere raids af samme størrelse (fx 40 → 20 A + 20 B, eller 20 A → 10 A + 10 AA).
+// Rækkefølge: 1) Prio-spillere på deres hold  2) tanks og healers fordeles jævnt  3) buff-klasser til de raids
+// der mangler buffen  4) resten efter hold-ønske, ellers hvor der er plads  5) mangler et raid en tank/healer,
+// skifter en DPS med den rolle som off-spec over.
+function splitRoster(members, targets) {
+  const cat = teamCat(targets[0]);
+  const out = new Map(targets.map(t => [t, []]));
+  const left = members.slice();
+  const roleIn = (t, role) => out.get(t).filter(e => roleOf(e.c, e.s) === role).length;
+  const room = t => out.get(t).length < t.size;
+  const pref = m => (S.players[m.p] && S.players[m.p]['team' + cat]) || '';
+  const isPrio = m => !!(S.players[m.p] && S.players[m.p].prio);
+  const put = (m, t, o) => { out.get(t).push({ p: m.p, c: (o || m).c, s: (o || m).s }); left.splice(left.indexOf(m), 1); };
+  const byPref = (m, list) => list.slice().sort((a, b) => (b.team === pref(m)) - (a.team === pref(m)));
+  // 1) Prio
+  for (const m of left.filter(m => isPrio(m) && targets.some(t => t.team === pref(m)))) {
+    const t = targets.find(t => t.team === pref(m));
+    if (room(t)) put(m, t);
+  }
+  // 2) Tanks og healers
+  for (const role of ['Tank', 'Healer']) {
+    for (const m of left.filter(m => roleOf(m.c, m.s) === role)) {
+      const need = t => (role === 'Tank' ? t.tanks : t.healers) - roleIn(t, role);
+      const t = byPref(m, targets.filter(t => room(t) && need(t) > 0)).sort((a, b) => need(b) - need(a) || (b.team === pref(m)) - (a.team === pref(m)))[0];
+      if (t) put(m, t);
+    }
+  }
+  // 3) Buffs
+  for (const t of targets) {
+    for (const b of raidBuffs(t).filter(b => !b.optional)) {
+      while (room(t) && out.get(t).filter(e => buffMatch(b, e.c, e.s)).length < b.min) {
+        const cands = left.filter(m => buffMatch(b, m.c, m.s) && !['Tank', 'Healer'].includes(roleOf(m.c, m.s)));
+        const m = cands.find(m => pref(m) === t.team) || cands.find(m => !pref(m) || !targets.some(x => x.team === pref(m))) || cands[0];
+        if (!m) break;
+        put(m, t);
+      }
+    }
+  }
+  // 4) Resten: hold-ønske, ellers raidet med mest plads (DPS først, overskydende tanks/healers sidst)
+  left.sort((a, b) => ['Tank', 'Healer'].includes(roleOf(a.c, a.s)) - ['Tank', 'Healer'].includes(roleOf(b.c, b.s)));
+  for (const m of left.slice()) {
+    const own = targets.find(t => t.team === pref(m) && room(t));
+    const t = own || targets.filter(room).sort((a, b) => (b.size - out.get(b).length) - (a.size - out.get(a).length))[0];
+    if (t) put(m, t);
+  }
+  // 5) Mangler en rolle: brug en off-spec
+  for (const t of targets) {
+    for (const role of ['Tank', 'Healer']) {
+      const need = (role === 'Tank' ? t.tanks : t.healers);
+      while (roleIn(t, role) < need) {
+        const e = out.get(t).find(e => !['Tank', 'Healer'].includes(roleOf(e.c, e.s)) && optsFor(t, e.p).some(o => o.c === e.c && roleOf(o.c, o.s) === role));
+        if (!e) break;
+        const o = optsFor(t, e.p).find(o => o.c === e.c && roleOf(o.c, o.s) === role);
+        e.s = o.s;
+      }
+    }
+  }
+  return { out, bench: left };
+}
+
+// Fyld 20- og 10-mands raids med spillerne fra 40-mands rosteret
+async function splitFrom40(wid, r40) {
+  const w = S.weeks[wid];
+  const t20 = S.settings.teams['20'] || [];
+  const twenties = w.raids.filter(r => r.size > 10 && r.size <= 20).sort((a, b) => t20.indexOf(a.team) - t20.indexOf(b.team));
+  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && r.team && teamParent(r.team) === r20.team);
+  const all = [...twenties, ...twenties.flatMap(tensOf)];
+  const filled = all.filter(r => r.roster.length);
+  if (filled.length && !await ask(`Replace the rosters of ${filled.map(r => r.name).join(', ')} with a split of the 40-man roster?`, 'Split')) return;
+  const members = r40.roster.map(e => ({ p: e.p, c: e.c, s: e.s }));
+  const s1 = splitRoster(members, twenties);
+  let benched = s1.bench.length;
+  for (const r20 of twenties) {
+    r20.roster = s1.out.get(r20);
+    const kids = tensOf(r20);
+    if (!kids.length) continue;
+    const s2 = splitRoster(r20.roster.map(e => ({ ...e })), kids);
+    for (const k of kids) k.roster = s2.out.get(k);
+    benched += s2.bench.length;
+  }
+  commit(`${weekLabel(wid)}: split the 40-man roster (${members.length}) into ${twenties.map(r => `${r.name} (${r.roster.length})`).join(', ')}`
+    + ` and ${twenties.flatMap(tensOf).map(r => `${r.name} (${r.roster.length})`).join(', ')}${benched ? ` – ${benched} did not fit` : ''}`);
+}
+
+// Raids i træets rækkefølge: 40-man, 20-man A/B, 10-man A/AA/B/BB (skabelonernes rækkefølge), ellers efter datofunction sortRaids(list) {  const order = S.settings.raids.map(t => t.id);  const rank = r => (order.indexOf(r.tpl) + 1) || 99;  return list.slice().sort((a, b) => b.size - a.size || rank(a) - rank(b) || a.date.localeCompare(b.date) || a.name.localeCompare(b.name));}
+// Raids i træets rækkefølge: 40-man, 20-man A/B, 10-man A/AA/B/BB (skabelonernes rækkefølge)
+function sortRaids(list) {
+  const order = S.settings.raids.map(t => t.id);
+  const rank = r => (order.indexOf(r.tpl) + 1) || 99;
+  return list.slice().sort((a, b) => b.size - a.size || rank(a) - rank(b) || a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+}
+
+// Ugens raids som et træ: 40-man øverst → hvert 20-man → dets 10-mans ved siden af hinanden
+function raidTree(wid, raids) {
+  const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
+  const used = new Set();
+  const take = list => { list.forEach(r => used.add(r)); return list; };
+  const forties = take(raids.filter(r => r.size > 20));
+  const twenties = take(raids.filter(r => r.size > 10 && r.size <= 20)
+    .sort((a, b) => (t20.indexOf(a.team) + 1 || 99) - (t20.indexOf(b.team) + 1 || 99) || a.name.localeCompare(b.name)));
+  const tens = raids.filter(r => r.size <= 10);
+  const tensOf = team => take(tens.filter(r => !used.has(r) && r.team && teamParent(r.team) === team)
+    .sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team)));
+  const canSplit = forties.length && forties[0].roster.length && twenties.length;
+  const splitBar = forties.length ? `<div class="tree-split">
+      <span class="tree-arrow">↓</span>
+      <button class="btn primary" data-act="splitFrom40" data-raid="${forties[0].id}" ${canSplit ? '' : 'disabled'}
+        title="${canSplit ? 'Fill the 20-man and 10-man raids with the players from the 40-man roster' : 'Make the 40-man roster first (Auto-fill on the 40-man raid)'}">Split 40-man into 20s and 10s</button>
+      <span class="small muted">The 40-man roster is split into ${twenties.map(r => esc(r.name)).join(' and ') || 'the 20-mans'}, and each 20-man into its 10-mans – balanced on roles and buffs, using Teams and Prio.</span>
+    </div>` : '';
+  const branches = twenties.map(r20 => {
+    const kids = tensOf(r20.team);
+    return `<div class="tree-branch">
+      ${raidCard(wid, r20)}
+      ${kids.length ? `<div class="tree-kids">${kids.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+  const rest = raids.filter(r => !used.has(r));
+  return `<div class="raid-tree">
+    ${forties.map(r => raidCard(wid, r)).join('')}
+    ${splitBar}
+    ${branches}
+    ${rest.length ? `<div class="tree-kids">${rest.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
+  </div>`;
 }
 
 // "Plan the week": vælg hvilke raids der køres på hvilken dag (fx 10-man torsdag og 20-man mandag, eller omvendt)
@@ -937,7 +1110,7 @@ function planSection(wid, w) {
 
 // "This week": tjekliste og officer-noter
 function weekChecklist(wid, w) {
-  const raids = w.raids.slice().sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
+  const raids = sortRaids(w.raids);
   const dayName = d => parseIso(d).toLocaleDateString('en-GB', { weekday: 'short' });
   const items = []; // [status, tekst, handling]  status: ok | todo | warn
   for (const d of w.days) items.push([d.signups.length ? 'ok' : 'todo', `${dayName(d.date)}: ${d.signups.length ? 'signups' : 'import signups'}`]);
@@ -988,7 +1161,7 @@ function raidDaysSection(wid, w) {
       <div class="small" style="margin:8px 0"><b>${avail}</b> <span class="muted">available</span></div>
       <div class="role-boxes">${ROLES.map(box).join('')}</div>
       <div class="pills" style="margin:10px 0">${raidsOn.map(r => `<span class="pill info">${esc(r.name)}</span>`).join('') || '<span class="small muted">No raids on this day</span>'}</div>
-      <button class="btn wide" data-act="openImport" data-date="${d.date}">${isForty() ? (d.signups.length ? 'Add / re-import event' : 'Import signups') : (d.signups.length ? 'Re-import signups' : 'Import signups')}</button>
+      <button class="btn wide" data-act="openImport" data-date="${d.date}">${d.signups.length ? 'Add / re-import event' : 'Import signups'}</button>
     </div>`;
   }).join('');
   return `<section class="card">
@@ -1168,6 +1341,7 @@ function raidCard(wid, r, extra = '') {
       </div>
     </div>
     ${extra}
+    ${logLine(r)}
     <div class="buffs">${buffs}</div>
     <div class="groups">${groupsHtml}</div>
     <div class="legend small muted">Specs in <span class="offspec">amber</span> are off-specs: the player is in this raid on their second spec.
@@ -1186,6 +1360,7 @@ function raidCard(wid, r, extra = '') {
 // ----- Spillere -----
 function viewPlayers() {
   const stats = playerStats(computeAttendance());
+  const ls = logStats();
   const f = UI.playerFilter.toLowerCase();
   const list = Object.values(S.players)
     .filter(p => !f || (p.name + ' ' + (p.discord || '') + ' ' + p.cls + ' ' + p.spec).toLowerCase().includes(f))
@@ -1202,7 +1377,7 @@ function viewPlayers() {
   ${teamOverview()}
   <div class="card table-wrap">
   ${list.length ? `<table>
-    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. A wish, not a rule: auto-fill may move them if the composition needs it (weighted by Team preference in Settings). Players marked Prio always stay on their team.">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th></th></tr></thead>
+    <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. A wish, not a rule: auto-fill may move them if the composition needs it (weighted by Team preference in Settings). Players marked Prio always stay on their team.">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th title="Points from Warcraft Logs (boss kills + bench), see the Attendance tab">Points</th><th title="Average Warcraft Logs parse over all logged raids">Avg parse</th><th></th></tr></thead>
     <tbody>${list.map(p => {
       const s = stats[p.id] || {};
       const offBtns = CLASSES[p.cls] ? Object.keys(CLASSES[p.cls]).filter(k => k !== p.spec).map(k => { const on = (p.offspecs || []).includes(k); return `<button class="off-chip ${on ? 'on' : ''}" data-act="toggleOffspec" data-p="${esc(p.id)}" data-s="${k}" title="${on ? 'Remove' : 'Add'} ${k} (${ROLE_ONE[roleOf(p.cls, k)]}) as off-spec">${roleIcon(roleOf(p.cls, k))}${esc(shortSpec(k))}</button>`; }).join('') : '<span class="muted">–</span>';
@@ -1219,6 +1394,8 @@ function viewPlayers() {
         <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-chg="pField" data-p="${esc(p.id)}" data-f="active"></td>
         <td><input type="text" value="${esc(p.note || '')}" data-chg="pField" data-p="${esc(p.id)}" data-f="note"></td>
         <td class="small">${s.pct == null ? '<span class="muted">–</span>' : `<span class="bar"><span style="width:${s.pct}%"></span></span>${s.pct}%`}</td>
+        <td>${ls[p.id] ? `<b>${Math.round(ls[p.id].pts * 10) / 10}</b>` : '<span class="muted">–</span>'}</td>
+        <td>${parseCell(ls[p.id] && ls[p.id].avg)}</td>
         <td><button class="btn small danger" data-act="deletePlayer" data-p="${esc(p.id)}">Delete</button></td>
       </tr>`;
     }).join('')}</tbody></table>` : `<div class="empty">No players yet. They are created automatically when you import from Raid-Helper.</div>`}
@@ -1252,10 +1429,12 @@ function teamOverview() {
 function viewAttendance() {
   const units = computeAttendance();
   const stats = playerStats(units);
+  const ls = logStats();
   const last = units.slice(-10);
-  const players = Object.values(S.players).filter(p => stats[p.id] && stats[p.id].total)
-    .sort((a, b) => (stats[b.id].pct ?? -1) - (stats[a.id].pct ?? -1) || a.name.localeCompare(b.name));
+  const players = Object.values(S.players).filter(p => (stats[p.id] && stats[p.id].total) || ls[p.id])
+    .sort((a, b) => ((ls[b.id] || {}).pts || 0) - ((ls[a.id] || {}).pts || 0) || ((stats[b.id] || {}).pct ?? -1) - ((stats[a.id] || {}).pct ?? -1) || a.name.localeCompare(b.name));
   const sym = { raid: ['●', 'att-raid', 'Raided'], bench: ['◐', 'att-bench', 'Bench'], absence: ['✗', 'att-absence', 'Absent'] };
+  const logged = Object.values(S.weeks).flatMap(w => w.raids).filter(r => r.log).length;
   return `
   <div class="row" style="margin-bottom:16px"><h2>Attendance</h2>
     <span class="spacer"></span>
@@ -1263,18 +1442,28 @@ function viewAttendance() {
   </div>
   <div class="card table-wrap">
   ${players.length ? `<table>
-    <thead><tr><th>Player</th><th>Attendance</th><th>Raids</th><th>Bench</th><th>Absent</th><th>Not signed</th>
+    <thead><tr><th>Player</th>
+      <th title="From Warcraft Logs: ${S.settings.pointsPerBoss ?? 1} point per boss kill the player was in. Benched players get the raid's bosses × ${S.settings.benchFactor ?? 1}.">Points</th>
+      <th title="Boss kills the player was in / bosses killed in the raids they raided or were benched for (Warcraft Logs)">Bosses</th>
+      <th title="Average Warcraft Logs parse over all logged raids (dps for tanks and dps, hps for healers)">Avg parse</th>
+      <th>Attendance</th><th>Raids</th><th>Bench</th><th>Absent</th><th>Not signed</th>
       ${last.map(u => `<th class="att-cell" title="${esc(u.name)} – ${fmtDay(u.date)}">${fmtShort(u.date)}<br><span class="muted">${esc(u.lockout)}</span></th>`).join('')}</tr></thead>
     <tbody>${players.map(p => {
-      const s = stats[p.id];
-      return `<tr><td><span class="cls-dot" style="--cls:${clsColor(p.cls)}"></span>${esc(p.name)}</td>
-        <td><span class="bar"><span style="width:${s.pct}%"></span></span>${s.pct}%</td>
+      const s = stats[p.id] || { raid: 0, bench: 0, absence: 0, none: 0, pct: null };
+      const l = ls[p.id];
+      return `<tr><td><span class="pname" style="--cls:${clsColor(p.cls)}"><b>${esc(p.name)}</b></span></td>
+        <td>${l ? `<b>${Math.round(l.pts * 10) / 10}</b>` : '<span class="muted">–</span>'}</td>
+        <td class="small">${l ? `${l.kills}/${l.bosses}` : '<span class="muted">–</span>'}</td>
+        <td>${parseCell(l && l.avg)}</td>
+        <td>${s.pct == null ? '<span class="muted">–</span>' : `<span class="bar"><span style="width:${s.pct}%"></span></span>${s.pct}%`}</td>
         <td>${s.raid}</td><td>${s.bench}</td><td>${s.absence}</td><td>${s.none}</td>
         ${last.map(u => { const o = u.out[p.id]; const x = sym[o]; return x ? `<td class="att-cell ${x[1]}" title="${x[2]}">${x[0]}</td>` : '<td class="att-cell att-none">·</td>'; }).join('')}
       </tr>`;
-    }).join('')}</tbody></table>` : `<div class="empty">No attendance yet. Raids count once their date has passed or you have clicked <b>Mark done</b>.</div>`}
+    }).join('')}</tbody></table>` : `<div class="empty">No attendance yet. Raids count once their date has passed or you have clicked <b>Record attendance</b>.</div>`}
   </div>
-  <p class="small muted">Attendance = (raids + bench) / all raid nights since the player first showed up. Raids with the same lockout in the same week (e.g. 10-man A and B) count as one night.</p>`;
+  <p class="small muted">Points come from Warcraft Logs: paste the report link on each raid card after the raid (${logged} raid${logged === 1 ? '' : 's'} with a log so far).
+    Raided players get ${S.settings.pointsPerBoss ?? 1} point per boss kill they were in; benched players get the raid's number of bosses × ${S.settings.benchFactor ?? 1}. A player in the roster who is not in the log gets 0.
+    Attendance % = (raids + bench) / all raid nights since the player first showed up; raids with the same lockout in the same week count as one night.</p>`;
 }
 
 // ----- Log -----
@@ -1299,6 +1488,8 @@ function viewSettings() {
       <label>Bench bonus</label><span><input type="number" value="${st.benchBonus}" data-chg="setting" data-f="benchBonus" data-num="1" style="width:80px"> <span class="small muted">points per bench in the last 4 weeks (auto-fill)</span></span>
       <label>Prio bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">points for players marked prio</span></span>
       <label>Raided earlier</label><span><input type="number" value="${st.earlierBonus ?? 120}" data-chg="setting" data-f="earlierBonus" data-num="1" style="width:80px"> <span class="small muted">points for players who are already in a raid earlier the same week (Thursday raiders get Monday first). 0 turns it off.</span></span>
+      <label>Points per boss</label><span><input type="number" step="0.1" value="${st.pointsPerBoss ?? 1}" data-chg="setting" data-f="pointsPerBoss" data-num="1" style="width:80px"> <span class="small muted">attendance points per boss kill the player was in (from the Warcraft Logs link on each raid)</span></span>
+      <label>Bench credit</label><span><input type="number" step="0.1" value="${st.benchFactor ?? 1}" data-chg="setting" data-f="benchFactor" data-num="1" style="width:80px"> <span class="small muted">benched players get the raid's bosses × this (1 = same as raiding, 0.5 = half)</span></span>
       <label>Buff weight</label><span><input type="number" value="${st.buffWeight ?? 40}" data-chg="setting" data-f="buffWeight" data-num="1" style="width:80px"> <span class="small muted">points for a player who covers a missing buff (nice-to-have buffs give half)</span></span>
       <label>Teams</label><span class="row" style="gap:14px">
         <span><span class="small muted">20-man</span> <input type="text" value="${esc((st.teams['20'] || []).join(', '))}" data-chg="teamsField" data-cat="20" style="width:120px"></span>
@@ -1445,9 +1636,9 @@ function renderDialog() {
 function renderFortyDialog(d, imp) {
   const links = (imp.urls || []).map(u => `<br><a href="${esc(u)}" target="_blank" rel="noopener">Open ${esc(u.split('/').pop())} ↗</a>`).join('');
   d.innerHTML = `<div class="dialog">
-    <h3>${imp.forDay ? `Import 40-man signups for ${esc(fmtDay(imp.forDay))}` : 'Import 40-man raids'}</h3>
+    <h3>${imp.forDay ? `Import signups for ${esc(fmtDay(imp.forDay))}` : 'Import Raid-Helper events'}</h3>
     <p class="small muted" style="margin-top:0">Paste the <b>event links</b> or <b>event IDs</b> from Raid-Helper, <b>one per line</b>.
-    ${imp.forDay ? 'All events go to this raid day and their signups are merged into one team.' : 'Events on the same date are merged into one team on that raid day. The raid day and its 40-man raid are created if they do not exist.'}
+    ${imp.forDay ? 'All events go to this raid day, and their signups are merged into one list.' : 'Each event goes to the raid day with its date. Events on the same date are merged into one list.'}
     An event that is already imported is updated. If fetching does not work, open <code>https://raid-helper.dev/api/v2/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here – one event at a time.</p>
     <textarea id="imp-text" placeholder="https://raid-helper.dev/event/1234567890123456789\nhttps://raid-helper.dev/event/…">${esc(imp.text || '')}</textarea>
     ${imp.error ? `<div class="error">${esc(imp.error)}${links}</div>` : ''}
@@ -1459,19 +1650,21 @@ function renderFortyDialog(d, imp) {
 }
 
 // Læg et Raid-Helper event på en 40-man raid-dag (opretter uge, dag og 40-man raid hvis de mangler)
+// Læg et Raid-Helper event på en raid-dag. En dag kan have flere events (de slås sammen til én liste).
+// Ugen oprettes med alle skabelon-raids, hvis den mangler.
 function importFortyEvent(ev, date) {
   const wid = resetOf(date);
-  const w = S.forty.weeks[wid] = S.forty.weeks[wid] || emptyWeek();
+  const w = S.weeks[wid] || createWeek(wid);
   let day = w.days.find(x => x.date === date);
   if (!day) { day = newDay(date); w.days.push(day); w.days.sort((a, b) => a.date.localeCompare(b.date)); }
-  day.events = day.events || [];
+  // Ældre dag med én import: gør den til et event, så den kan slås sammen med flere
+  if (!day.events) day.events = day.signups.length ? [{ id: day.eventId, title: day.eventTitle, signups: day.signups, importedAt: day.importedAt }] : [];
   ensurePlayers(ev.signups);
   const e = { id: ev.id, title: ev.title, date: ev.date, time: ev.time, signups: ev.signups, importedAt: Date.now() };
   const i = day.events.findIndex(x => x.id && x.id === ev.id);
   if (i >= 0) day.events[i] = e; else day.events.push(e);
   fortyDayFromEvents(day);
   if (ev.time && !day.time) day.time = ev.time;
-  if (!w.raids.some(r => r.date === date)) w.raids.push(newFortyRaid(date));
   return { wid, day };
 }
 // En 40-man dags tilmeldinger = alle dagens events slået sammen
@@ -1523,8 +1716,8 @@ const ACT = {
   weekToday() { UI.wid = resetOf(today()); render(); },
 
   // Import (på 40-man-fanen åbnes 40-man-dialogen)
-  openImport(d) { UI.imp = { text: '', forDay: d.date || null, forty: isForty() }; renderDialog(); },
-  openImportAll() { UI.imp = { text: '', all: true, forty: isForty() }; renderDialog(); },
+  openImport(d) { UI.imp = { text: '', forDay: d.date || null, forty: true }; renderDialog(); },
+  openImportAll() { UI.imp = { text: '', all: true, forty: true }; renderDialog(); },
   closeImport() { UI.imp = null; renderDialog(); },
   async removeDayEvent(d) {
     const w = WK()[UI.wid];
@@ -1533,7 +1726,7 @@ const ACT = {
     if (!await ask(`Remove the event "${ev.title}" from ${fmtDay(day.date)}? Its signups are removed from the raid day.`)) return;
     day.events.splice(+d.i, 1);
     fortyDayFromEvents(day);
-    commit(`Removed the event "${ev.title}" from 40-man ${fmtDay(day.date)}`);
+    commit(`Removed the event "${ev.title}" from ${fmtDay(day.date)}`);
   },
   async readImport() {
     const imp = UI.imp;
@@ -1548,12 +1741,12 @@ const ACT = {
         try {
           const ev = parseRaidHelper(await fetchEvent(line));
           const { wid, day } = importFortyEvent(ev, imp.forDay || ev.date);
-          UI.fortyWeekId = wid;
+          UI.weekId = wid;
           done.push(`"${ev.title}" → ${fmtDay(day.date)}`);
         } catch (e) { failed.push(e); }
       }
       imp.loading = false;
-      if (done.length) commit(`40-man: imported ${done.join(', ')}`);
+      if (done.length) commit(`Imported ${done.join(', ')}`);
       if (!lines.length) { imp.error = 'Paste at least one event link.'; renderDialog(); return; }
       if (!failed.length) { UI.imp = null; renderDialog(); toast(`Imported ${done.length} event${done.length > 1 ? 's' : ''}`); return; }
       imp.error = `${done.length ? `Imported ${done.length}. ` : ''}${failed.length} event${failed.length > 1 ? 's' : ''} could not be read: ${failed[0].message}`;
@@ -1610,6 +1803,7 @@ const ACT = {
     UI.wid = wid;
     commit(`Created ${tabTag()}${weekLabel(wid)} (${weekSpan(wid)})`);
   },
+  splitFrom40(d) { const { wid, r } = raidOf(d); splitFrom40(wid, r); },
   addFortyRaid() {
     const w = WK()[UI.wid];
     if (!w.days.length) { toast('Import from Raid-Helper or add a raid day first'); return; }
@@ -1673,7 +1867,7 @@ const ACT = {
     }
     // Tilmeldingerne følger raidet: byt også de importerede events mellem de to dage
     const da = w.days.find(x => x.date === a), db = w.days.find(x => x.date === b);
-    for (const k of ['signups', 'eventId', 'eventTitle', 'importedAt', 'overrides']) [da[k], db[k]] = [db[k], da[k]];
+    for (const k of ['signups', 'events', 'eventId', 'eventTitle', 'importedAt', 'overrides']) [da[k], db[k]] = [db[k], da[k]];
     const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
     commit(`${weekLabel(wid)}: ${names(a)} on ${fmtDay(a)}, ${names(b)} on ${fmtDay(b)}`);
   },
@@ -1910,7 +2104,7 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
@@ -2129,6 +2323,7 @@ function startCloud() {
   firebase.auth().onAuthStateChanged(user => {
     if (CLOUD.ref) { CLOUD.ref.off(); CLOUD.ref = null; }
     firebase.database().ref('officers').off();
+    firebase.database().ref('wcl').off();
     CLOUD.officers = null; CLOUD.officersError = '';
     CLOUD.user = user; CLOUD.ready = false; CLOUD.loaded = false; CLOUD.error = '';
     setSyncStatus(); renderGate();
@@ -2142,6 +2337,7 @@ function startCloud() {
       CLOUD.officersError = /permission/i.test(err.message) ? 'rules' : err.message;
       if (UI.tab === 'settings') safeRender();
     });
+    watchWclKey(); // Warcraft Logs-nøglen fra Log Analysis
     CLOUD.ref = firebase.database().ref('roster');
     CLOUD.ref.on('value', snap => {
       const v = snap.val();
@@ -2225,6 +2421,160 @@ function accessCard() {
   </div>`;
 }
 
+// ---------- 9. Warcraft Logs: bosser pr. spiller (attendance) og parses ----------
+// Bruger den fælles API-nøgle, som Log Analysis gemmer i Firebase under /wcl (kun raid leaders kan læse den).
+// Pr. raid indsætter man linket til loggen; så hentes hvilke bosser hver spiller var med til at dræbe og deres parses.
+const WCLR = { id: '', secret: '', token: null, exp: 0, host: '', keyState: 'none' };
+function loadWclKey() {
+  if (WCLR.id) return;
+  try { const k = JSON.parse(localStorage.getItem('wcl.key') || 'null'); if (k && k.id) { WCLR.id = k.id; WCLR.secret = k.secret; WCLR.keyState = 'ok'; } } catch (e) { /* ignorer */ }
+}
+function watchWclKey() {
+  if (!CLOUD.enabled || !CLOUD.user) { loadWclKey(); return; }
+  firebase.database().ref('wcl').on('value', s => {
+    const v = s.val();
+    WCLR.id = v ? v.clientId || '' : ''; WCLR.secret = v ? v.clientSecret || '' : '';
+    WCLR.keyState = WCLR.id ? 'ok' : 'none'; WCLR.token = null;
+    if (!WCLR.id) loadWclKey();
+  }, () => { WCLR.keyState = 'denied'; loadWclKey(); });
+}
+function parseWclLink(text) {
+  const s = String(text || '').trim();
+  const m = s.match(/(?:https?:\/\/)?((?:[a-z]+\.)?warcraftlogs\.com)\/reports\/([A-Za-z0-9]{14,20})/i);
+  if (!m) return null;
+  const host = m[1].toLowerCase();
+  return { host: host.split('.').length > 2 ? host : 'www.' + host, code: m[2] };
+}
+async function wclQuery(host, query, variables) {
+  if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it on the Log Analysis page.');
+  if (!WCLR.token || WCLR.host !== host || Date.now() > WCLR.exp - 60000) {
+    const res = await fetch(`https://${host}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Authorization': 'Basic ' + btoa(WCLR.id + ':' + WCLR.secret), 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=client_credentials',
+    });
+    if (!res.ok) throw new Error(res.status === 401 ? 'Warcraft Logs rejected the API key.' : `Warcraft Logs login failed (${res.status}).`);
+    const j = await res.json();
+    WCLR.token = j.access_token; WCLR.host = host; WCLR.exp = Date.now() + (j.expires_in || 3600) * 1000;
+  }
+  const res = await fetch(`https://${host}/api/v2/client`, {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + WCLR.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (res.status === 429) throw new Error('Warcraft Logs API limit reached for this hour. Try again later.');
+  const j = await res.json().catch(() => null);
+  if (!j || (j.errors && !j.data)) throw new Error('Warcraft Logs: ' + ((j && j.errors || []).map(e => e.message).join('; ') || res.status));
+  return j.data;
+}
+// Hent en log: dræbte bosser, hvem der var med på hver kill, og parses (dps for tanks/dps, hps for healers)
+async function fetchRaidLog(link) {
+  const L = parseWclLink(link);
+  if (!L) throw new Error('That is not a Warcraft Logs report link (…warcraftlogs.com/reports/…).');
+  const d = await wclQuery(L.host, `query($code:String){ reportData { report(code:$code) {
+      title startTime
+      fights(killType: Kills) { id encounterID name kill friendlyPlayers }
+      masterData { actors(type: "Player") { id name } } } } }`, { code: L.code });
+  const rep = d.reportData && d.reportData.report;
+  if (!rep) throw new Error('Report not found, or it is private.');
+  const kills = rep.fights.filter(f => f.kill && f.encounterID > 0);
+  const actors = new Map(rep.masterData.actors.map(a => [a.id, a.name]));
+  const players = {};
+  const P = name => (players[name.toLowerCase()] = players[name.toLowerCase()] || { name, kills: 0, parses: [] });
+  for (const f of kills) for (const id of new Set(f.friendlyPlayers || [])) if (actors.has(id)) P(actors.get(id)).kills++;
+  if (kills.length) {
+    for (const metric of ['dps', 'hps']) {
+      const r = await wclQuery(L.host, `query($code:String,$f:[Int],$m:ReportRankingMetricType){ reportData { report(code:$code) {
+          rankings(fightIDs:$f, playerMetric:$m) } } }`, { code: L.code, f: kills.map(f => f.id), m: metric });
+      const raw = r.reportData.report.rankings;
+      for (const fight of (raw && raw.data) || []) {
+        const roles = fight.roles || {};
+        const groups = metric === 'hps' ? [roles.healers] : [roles.tanks, roles.dps];
+        for (const g of groups) for (const c of (g && g.characters) || []) {
+          if (c && c.name && typeof c.rankPercent === 'number') P(c.name).parses.push(c.rankPercent);
+        }
+      }
+    }
+  }
+  return { host: L.host, code: L.code, title: rep.title, at: Date.now(), kills: kills.map(f => ({ id: f.encounterID, name: f.name })), players };
+}
+// Find spilleren til et navn fra loggen (karakternavn, uden at skelne store/små bogstaver)
+const playerByLogName = name => Object.values(S.players).find(p => (p.name || '').toLowerCase() === name.toLowerCase()
+  || (p.logName && p.logName.toLowerCase() === name.toLowerCase()));
+const logEntry = (r, pid) => {
+  if (!r.log) return null;
+  const p = S.players[pid];
+  if (!p) return null;
+  return Object.values(r.log.players).find(x => playerByLogName(x.name) === p) || null;
+};
+// Point for et raid med log: raidede = bosser de var med på; bænkede = alle raidets bosser (× bench-faktor)
+function raidPoints(r) {
+  const out = {};
+  if (!r.log) return out;
+  const per = S.settings.pointsPerBoss ?? 1, benchF = S.settings.benchFactor ?? 1;
+  const total = r.log.kills.length;
+  for (const e of r.roster) { const x = logEntry(r, e.p); out[e.p] = { pts: (x ? x.kills : 0) * per, kills: x ? x.kills : 0, raided: true, noShow: !x }; }
+  for (const su of r.signups) {
+    if (out[su.p] || su.st === 'absence') continue;
+    out[su.p] = { pts: total * benchF * per, kills: 0, bench: true };
+  }
+  return out;
+}
+const parseColor = p => p >= 99 ? '#e5cc80' : p >= 95 ? '#ff8000' : p >= 75 ? '#a335ee' : p >= 50 ? '#0070ff' : p >= 25 ? '#1eff00' : '#9d9d9d';
+// Points og gennemsnitlig parse pr. spiller over alle raids med en log
+function logStats() {
+  const st = {};
+  const S0 = pid => (st[pid] = st[pid] || { pts: 0, kills: 0, bosses: 0, parses: [], raids: 0 });
+  for (const w of Object.values(S.weeks)) for (const r of w.raids) {
+    if (!r.log) continue;
+    for (const [pid, x] of Object.entries(raidPoints(r))) { const s = S0(pid); s.pts += x.pts; s.kills += x.kills; s.bosses += r.log.kills.length; s.raids++; }
+    for (const x of Object.values(r.log.players)) { const p = playerByLogName(x.name); if (p) S0(p.id).parses.push(...x.parses); }
+  }
+  for (const s of Object.values(st)) s.avg = s.parses.length ? Math.round(s.parses.reduce((a, b) => a + b, 0) / s.parses.length) : null;
+  return st;
+}
+const parseCell = avg => avg == null ? '<span class="muted">–</span>' : `<b style="color:${parseColor(avg)}">${avg}</b>`;
+
+// Linjen på raid-kortet: indsæt log-link / vis hvad der er hentet
+function logLine(r) {
+  if (r.log) {
+    const names = Object.values(r.log.players).map(x => x.name);
+    const unmatched = names.filter(n => !playerByLogName(n));
+    return `<div class="log-line">
+      📊 <a href="https://${esc(r.log.host)}/reports/${esc(r.log.code)}" target="_blank" rel="noopener">${esc(r.log.title || 'Warcraft Logs')}</a>
+      <span class="pill ok">${r.log.kills.length} boss${r.log.kills.length === 1 ? '' : 'es'} killed</span>
+      <span class="small muted">${names.length - unmatched.length}/${names.length} players matched · fetched ${ago(r.log.at)}</span>
+      <button class="btn small ghost" data-act="refreshLog" data-raid="${r.id}">Refresh</button>
+      <button class="link danger" data-act="removeLog" data-raid="${r.id}" title="Remove the log from this raid">✕</button>
+      ${unmatched.length ? `<div class="small muted" style="width:100%">Not found on the Players tab: ${unmatched.map(esc).join(', ')}. Give them the same character name on the Players tab.</div>` : ''}
+    </div>`;
+  }
+  return `<div class="log-line">
+    <input type="text" id="log-${r.id}" placeholder="Paste the Warcraft Logs report link after the raid" style="flex:1;min-width:220px">
+    <button class="btn small" data-act="fetchLog" data-raid="${r.id}">📊 Fetch log</button>
+    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key from the Log Analysis page.</span>' : ''}
+  </div>`;
+}
+ACT.fetchLog = async d => {
+  const { r } = raidOf(d);
+  const link = r.log ? `https://${r.log.host}/reports/${r.log.code}` : ($('log-' + r.id) || {}).value;
+  if (!link) { toast('Paste the report link first'); return; }
+  toast('Fetching the log…');
+  try {
+    r.log = await fetchRaidLog(link);
+    const total = r.log.kills.length;
+    commit(`${r.name} (${fmtDay(r.date)}): Warcraft Logs "${r.log.title}" – ${total} boss${total === 1 ? '' : 'es'}, ${Object.keys(r.log.players).length} players`);
+    toast(`${total} bosses fetched`);
+  } catch (e) { toast(e.message); }
+};
+ACT.refreshLog = d => ACT.fetchLog(d);
+ACT.removeLog = async d => {
+  const { r } = raidOf(d);
+  if (!await ask(`Remove the Warcraft Logs report from ${r.name} (${fmtDay(r.date)})? Its points and parses are no longer counted.`, 'Remove')) return;
+  delete r.log;
+  commit(`${r.name} (${fmtDay(r.date)}): removed the Warcraft Logs report`);
+};
+
 // Tema
 (function initTheme() {
   let t = null;
@@ -2234,3 +2584,4 @@ function accessCard() {
 
 render();
 startCloud();
+if (!CLOUD.enabled) loadWclKey();
