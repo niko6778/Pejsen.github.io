@@ -820,8 +820,10 @@ function arrangeGroups(r) {
   const byClass = (a, b) => ORDER.indexOf(role(a)) - ORDER.indexOf(role(b)) || a.c.localeCompare(b.c) || pName(a.p).localeCompare(pName(b.p));
   const used = new Set();
   const put = (e, g) => { groups[g].push(e); used.add(e.i); };
-  const healers = list.filter(e => role(e) === 'Healer').sort(byClass);
-  const shadow = list.filter(e => e.c === 'Priest' && e.s === 'Shadow').sort(byClass);
+  // Spillere der er trukket på plads i en gruppe (e.g) bliver der; resten fordeles automatisk
+  for (const e of list) if (Number.isInteger(e.g) && e.g < G && room(e.g)) put(e, e.g);
+  const healers = list.filter(e => role(e) === 'Healer' && !used.has(e.i)).sort(byClass);
+  const shadow = list.filter(e => e.c === 'Priest' && e.s === 'Shadow' && !used.has(e.i)).sort(byClass);
   // Healer-grupper sidst
   const nh = healers.length ? Math.min(G, Math.max(1, Math.ceil((healers.length + shadow.length) / 5))) : 0;
   const hg = Array.from({ length: nh }, (_, k) => G - nh + k);
@@ -843,7 +845,9 @@ function arrangeGroups(r) {
     const g = firstFree(other.length ? other : hg);
     if (g !== undefined) put(e, g);
   }
-  for (const g of groups) g.sort(byClass);
+  // Rækkefølgen i gruppen: den man har trukket (e.o), ellers efter rolle og klasse
+  const pos = e => (Number.isInteger(e.o) ? e.o : 99);
+  for (const g of groups) g.sort((a, b) => pos(a) - pos(b) || byClass(a, b));
   return groups;
 }
 
@@ -1386,8 +1390,8 @@ function summaryCard(r) {
   </div>`;
 }
 
-function chip(pid, c, s, inner, extraCls = '') {
-  return `<div class="chip ${extraCls}" style="--cls:${clsColor(c)}" title="${esc(c ? c + ' – ' + s : '')}"><span class="cls-icon">${esc((c || '?').charAt(0))}</span>${inner}</div>`;
+function chip(pid, c, s, inner, extraCls = "", attrs = "") {
+  return `<div class="chip ${extraCls}" ${attrs} style="--cls:${clsColor(c)}" title="${esc(c ? c + " – " + s : "")}"><span class="cls-icon">${esc((c || "?").charAt(0))}</span>${inner}</div>`;
 }
 
 function raidCard(wid, r, extra = '') {
@@ -1410,21 +1414,21 @@ function raidCard(wid, r, extra = '') {
       ? `<select class="${off ? 'offspec' : ''}" data-chg="rosterSpec" data-raid="${r.id}" data-i="${e.i}">${opts.map((o, k) => `<option value="${k}" ${o.c === e.c && o.s === e.s ? 'selected' : ''}>${shortSpec(o.s)}</option>`).join('')}</select>`
       : `<span class="spec ${off ? 'offspec' : ''}">${esc(shortSpec(e.s))}</span>`;
     const tank = roleOf(e.c, e.s) === 'Tank' ? '<span class="tag tank">Tank</span>' : '';
-    return chip(e.p, e.c, e.s, `<span class="name">${esc(pName(e.p))}</span>${specSel}${flag}${tank}<button class="x" data-act="unassign" data-raid="${r.id}" data-i="${e.i}" title="Remove">✕</button>`, flag.includes('bad') ? 'flag' : '');
+    return chip(e.p, e.c, e.s, `<span class="name">${esc(pName(e.p))}</span>${specSel}${flag}${tank}<button class="x" data-act="unassign" data-raid="${r.id}" data-i="${e.i}" title="Remove">✕</button>`, flag.includes("bad") ? "flag" : "", `draggable="true" data-drag-raid="${r.id}" data-drag-i="${e.i}"`);
   };
 
   // Roster delt i grupper á 5 (se arrangeGroups)
   const groupList = arrangeGroups(r);
   const groupsHtml = groupList.map((members, g) => {
     const empty = Math.max(0, Math.min(5, r.size - g * 5) - members.length);
-    return `<div class="group"><div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
+    return `<div class="group" data-drop-raid="${r.id}" data-drop-g="${g}"><div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
       ${members.map(slot).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(empty)}</div>`;
   }).join('');
 
   // Tilmeldte der ikke er sat ind (bænk)
   const inRoster = new Set(r.roster.map(e => e.p));
   const benchRows = STATUS_ORDER.map(st => {
-    const list = r.signups.filter(su => su.st === st && !inRoster.has(su.p))
+    const list = r.signups.filter(su => su.st === st && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p)) // brugt i et andet raid med samme lockout: vises ikke
       .sort((a, b) => (a.t || 0) - (b.t || 0));
     if (!list.length) return '';
     return `<div class="label" style="margin-top:4px">${esc(STATUS[st].label)} (${list.length})</div><div class="status-row">${list.map(su => {
@@ -1436,10 +1440,10 @@ function raidCard(wid, r, extra = '') {
       const before = earlierRaid(wid, r, su.p);
       const tags = (p && p.prio ? '<span class="tag prio">prio</span>' : '') + (other ? `<span class="tag">in ${esc(other)}</span>` : '')
         + (before ? `<span class="tag tank" title="Raided ${esc(before.name)} earlier this week, so auto-fill picks them first">raided ${esc(parseIso(before.date).toLocaleDateString('en-GB', { weekday: 'short' }))}</span>` : '');
-      return chip(su.p, o0.c, o0.s, `<span class="name">${esc(pName(su.p))}</span>${tags}${btns}`, other ? 'blocked' : '');
+      return chip(su.p, o0.c, o0.s, `<span class="name">${esc(pName(su.p))}</span>${tags}${btns}`, other ? 'blocked' : '', `draggable="true" data-drag-raid="${r.id}" data-drag-p="${esc(su.p)}"`);
     }).join('')}</div>`;
   }).join('');
-  const benchCount = r.signups.filter(su => su.st !== 'absence' && !inRoster.has(su.p)).length;
+  const benchCount = r.signups.filter(su => su.st !== 'absence' && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p)).length;
 
   const notSigned = Object.values(S.players)
     .filter(p => p.active !== false && !inRoster.has(p.id) && !signupOf(r, p.id))
@@ -1466,6 +1470,7 @@ function raidCard(wid, r, extra = '') {
       <div class="raid-actions">
         <button class="btn small primary" data-act="autofill" data-raid="${r.id}" title="Fill up from the signups">✨ Auto-fill</button>
         <button class="btn small" data-act="copy" data-raid="${r.id}">Copy for Discord</button>
+        ${r.roster.some(e => Number.isInteger(e.g)) ? `<button class="btn small" data-act="autoGroups" data-raid="${r.id}" title="Forget the groups you dragged players into, and sort the groups automatically again">Auto groups</button>` : ""}
         <button class="btn small" data-act="clear" data-raid="${r.id}">Clear</button>
         <button class="btn small" data-act="toggleDone" data-raid="${r.id}" title="Records attendance for this raid: everyone in the roster raided, the rest who signed up were bench">${r.done ? 'Undo attendance' : 'Record attendance'}</button>
         <button class="btn small danger" data-act="deleteRaid" data-raid="${r.id}">Delete</button>
@@ -1477,7 +1482,7 @@ function raidCard(wid, r, extra = '') {
     <div class="groups">${groupsHtml}</div>
     <div class="legend small muted">Specs in <span class="offspec">amber</span> are off-specs: the player is in this raid on their second spec.
       Groups: tanks first, healers last with one Shadow Priest per healer group (Dark Inspiration and Vampiric Embrace only reach their own group, and Dark Inspiration does not stack), Retribution Paladins spread out for auras.</div>
-    <div class="bench">
+    <div class="bench" data-drop-bench="${r.id}">
       <div class="row" style="margin-bottom:6px">
         <div class="label" style="margin:0">Bench · signed up, not in the raid</div><span class="pill">${benchCount}</span>
         <span class="spacer"></span>
@@ -2056,6 +2061,11 @@ const ACT = {
     r.roster = [];
     commit(`Cleared the roster for ${r.name} (${n} players removed)`);
   },
+  autoGroups(d) {
+    const { r } = raidOf(d);
+    for (const e of r.roster) { delete e.g; delete e.o; }
+    commit(`${r.name}: groups sorted automatically again`);
+  },
   async clearAllRosters() {
     const w = WK()[UI.wid];
     const list = w ? clearableRaids(w.raids) : [];
@@ -2393,6 +2403,100 @@ const CHG = {
 };
 
 // Ét fælles sted der lytter efter klik og ændringer (data-act / data-chg i HTML'en)
+// ---------- Træk og slip navneskilte ----------
+// Træk en spiller fra bænken ind i en gruppe, mellem grupper, mellem raids (fx 10-man A ↔ AA) eller tilbage på bænken.
+// Slip oven på en spiller i en fuld gruppe for at bytte plads. Grupperne fryses, når man trækker, så intet hopper rundt.
+let DRAG = null;
+function freezeGroups(r) { arrangeGroups(r).forEach((m, k) => m.forEach((x, pos) => { r.roster[x.i].g = k; r.roster[x.i].o = pos; })); }
+function dropChip(src, zone, onto) {
+  const A = findRaid(src.raid);
+  if (!A) return;
+  const from = A.r;
+  const entry = src.i !== undefined ? from.roster[+src.i] : null;
+  const pid = entry ? entry.p : src.p;
+  if (!pid) return;
+  // Til bænken: fjern fra raidet
+  if (zone.dropBench !== undefined) {
+    if (!entry || zone.dropBench !== from.id) return;
+    freezeGroups(from);
+    from.roster.splice(from.roster.indexOf(entry), 1);
+    return commit(`${pName(pid)} moved to the bench in ${from.name}`);
+  }
+  const B = findRaid(zone.dropRaid);
+  if (!B || B.wid !== A.wid || B.forty !== A.forty) return;
+  const to = B.r, g = +zone.dropG;
+  const grp = arrangeGroups(to);
+  const groupOfIdx = i => grp.findIndex(m => m.some(x => x.i === i));
+  const other = onto && onto.dragI !== undefined ? to.roster[+onto.dragI] : null;
+
+  // Inden for samme raid: flyt til gruppen, eller byt med spilleren man slipper på
+  if (entry && from === to) {
+    const gA = groupOfIdx(+src.i);
+    if (other === entry || (gA === g && !other)) return;
+    if (!other && grp[g].length >= 5) return toast(`Group ${g + 1} is full – drop onto a player to swap`);
+    freezeGroups(to);
+    if (other) {
+      // Byt plads: begge gruppe og placering i gruppen
+      [entry.g, other.g] = [other.g, entry.g];
+      [entry.o, other.o] = [other.o, entry.o];
+    } else { entry.g = g; entry.o = 98; } // sidst i gruppen
+    const same = other && other.g === entry.g;
+    return commit(other ? `${pName(pid)} and ${pName(other.p)} swapped ${same ? "places in Group " + (entry.g + 1) : "groups"} in ${to.name}` : `${pName(pid)} moved to Group ${g + 1} in ${to.name}`);
+  }
+
+  // Ind i et andet raid
+  if (to.roster.some(e => e.p === pid)) return toast(`${pName(pid)} is already in ${to.name}`);
+  const sameLock = entry && from.lockout === to.lockout;
+  const busy = raidPool(B.wid, to).find(x => x !== to && x.lockout === to.lockout && x.roster.some(e => e.p === pid));
+  if (busy && !(sameLock && busy === from)) return toast(`${pName(pid)} is already in ${busy.name} (same lockout)`);
+  const opts = optsFor(to, pid);
+  const o = (entry && opts.find(x => x.c === entry.c && x.s === entry.s)) || opts[0] || entry;
+  if (!o) return toast(`${pName(pid)} has no class/spec yet – set it on the Players tab`);
+  if (!other && grp[g] && grp[g].length >= 5) return toast(`Group ${g + 1} is full – drop onto a player to swap`);
+  freezeGroups(to);
+  if (sameLock) freezeGroups(from);
+  const gA = sameLock ? entry.g : -1, oA = sameLock ? entry.o : 98; // pladsen spilleren kom fra (sat af freezeGroups)
+  const oB = other ? other.o : 98;
+  if (other) {
+    to.roster.splice(to.roster.indexOf(other), 1);
+    if (sameLock) from.roster.push({ ...other, g: gA, o: oA });
+  }
+  if (sameLock) from.roster.splice(from.roster.indexOf(entry), 1);
+  to.roster.push({ p: pid, c: o.c, s: o.s, g, o: oB });
+  const verb = sameLock ? 'moved from ' + from.name + ' to' : 'added to';
+  commit(`${pName(pid)} ${verb} ${to.name} (Group ${g + 1})${other ? (sameLock ? `, ${pName(other.p)} moved to ${from.name}` : `, ${pName(other.p)} to the bench`) : ''}`);
+}
+const dropZone = t => (t && t.closest ? t.closest('[data-drop-raid],[data-drop-bench]') : null);
+const clearDropMarks = () => document.querySelectorAll('.dragging,.drop-over').forEach(x => x.classList.remove('dragging', 'drop-over'));
+document.addEventListener('dragstart', e => {
+  const el = e.target.closest && e.target.closest('[data-drag-raid]');
+  if (!el) return;
+  DRAG = { raid: el.dataset.dragRaid, i: el.dataset.dragI, p: el.dataset.dragP };
+  e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setData('text/plain', pName(DRAG.p || '')); } catch (x) { /* ignorer */ }
+  el.classList.add('dragging');
+});
+document.addEventListener('dragend', () => { DRAG = null; clearDropMarks(); });
+document.addEventListener('dragover', e => {
+  if (!DRAG) return;
+  const z = dropZone(e.target);
+  document.querySelectorAll('.drop-over').forEach(x => { if (x !== z) x.classList.remove('drop-over'); });
+  if (!z) return;
+  e.preventDefault();
+  z.classList.add('drop-over');
+});
+document.addEventListener('drop', e => {
+  if (!DRAG) return;
+  const z = dropZone(e.target);
+  if (!z) return;
+  e.preventDefault();
+  const onto = e.target.closest('[data-drag-i]');
+  const src = DRAG;
+  DRAG = null;
+  clearDropMarks();
+  dropChip(src, z.dataset, onto && z.contains(onto) ? onto.dataset : null);
+});
+
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;

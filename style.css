@@ -387,3 +387,8 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 .todo-text { flex: 1; }
 .todo-text .small { margin-top: 2px; }
 .todo-item.done .todo-text > div:first-child { text-decoration: line-through; color: var(--muted); }
+
+/* ---------- Træk og slip ---------- */
+.chip[draggable="true"] { cursor: grab; }
+.chip.dragging { opacity: .4; }
+.group.drop-over, .bench.drop-over { outline: 2px dashed var(--accent); outline-offset: 2px; }
