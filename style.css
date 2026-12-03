@@ -289,7 +289,7 @@ select.mode-off { color: var(--muted); }
 .chip:hover .x { opacity: 1; }
 .chip .x:hover { color: var(--bad); }
 .chip.flag { border-color: var(--bad); }
-.chip.blocked { opacity: .45; }
+.chip.blocked .opt { opacity: .45; }
 .chip .opt { border: 1px solid var(--line-2); background: var(--card); border-radius: 5px; font-size: 11px; padding: 1px 6px; cursor: pointer; color: var(--muted); }
 .chip .opt:hover { border-color: var(--accent); color: var(--accent); }
 .chip .opt:disabled { cursor: not-allowed; }

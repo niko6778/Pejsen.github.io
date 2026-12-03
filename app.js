@@ -1175,6 +1175,9 @@ function sortRaids(list) {
   return list.slice().sort((a, b) => b.size - a.size || rank(a) - rank(b) || a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
 }
 
+// Raids der ikke er overstået endnu (dato i dag eller senere, ikke markeret done) og har spillere
+const clearableRaids = raids => raids.filter(r => !r.done && r.date >= today() && r.roster.length);
+
 // Ugens raids som et træ: 40-man øverst → hvert 20-man → dets 10-mans ved siden af hinanden
 function raidTree(wid, raids) {
   const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
@@ -1187,11 +1190,13 @@ function raidTree(wid, raids) {
   const tensOf = team => take(tens.filter(r => !used.has(r) && r.team && teamParent(r.team) === team)
     .sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team)));
   const canSplit = forties.length && forties[0].roster.length && twenties.length;
+  const clearable = clearableRaids(raids).length > 0;
   const splitBar = forties.length ? `<div class="tree-split">
       <span class="tree-arrow">↓</span>
       <button class="btn primary" data-act="splitFrom40" data-raid="${forties[0].id}" ${canSplit ? '' : 'disabled'}
         title="${canSplit ? 'Fill the 20-man and 10-man raids with the players from the 40-man roster' : 'Make the 40-man roster first (Auto-fill on the 40-man raid)'}">Split 40-man into 20s and 10s</button>
       <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, and each 20-man fills its 10-mans the same way – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
+      <button class="btn danger" data-act="clearAllRosters" ${clearable ? '' : 'disabled'} title="${clearable ? 'Empty the rosters of all raids in this week that have not been played yet' : 'All raids in this week are over (or have no players)'}">Clear all rosters</button>
     </div>` : '';
   const branches = twenties.map(r20 => {
     const kids = tensOf(r20.team);
@@ -2050,6 +2055,15 @@ const ACT = {
     const n = r.roster.length;
     r.roster = [];
     commit(`Cleared the roster for ${r.name} (${n} players removed)`);
+  },
+  async clearAllRosters() {
+    const w = WK()[UI.wid];
+    const list = w ? clearableRaids(w.raids) : [];
+    if (!list.length) return;
+    const n = list.reduce((s, r) => s + r.roster.length, 0);
+    if (!await ask(`Clear the rosters of ${list.map(r => r.name).join(', ')}? ${n} placements are removed. Undo can bring them back.`, 'Clear all')) return;
+    for (const r of list) r.roster = [];
+    commit(`${weekLabel(UI.wid)}: cleared all rosters (${list.map(r => r.name).join(', ')} – ${n} placements removed)`);
   },
   toggleDone(d) {
     const { r } = raidOf(d);
