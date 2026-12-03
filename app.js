@@ -481,16 +481,32 @@ window.addEventListener('beforeunload', saveNow);
 // Hele appens data
 let S = normalize(loadState());
 // Midlertidig tilstand for skærmen (gemmes ikke)
-const UI = { tab: (location.hash.slice(1) === 'forty' ? 'week' : location.hash.slice(1)) || 'week', weekId: resetOf(today()), fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
+const UI = { tab: (location.hash.slice(1) === 'forty' ? 'week' : location.hash.slice(1)) || 'week', weekId: resetOf(today()), autoWeek: true, fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
 // UI.wid = den viste uge på den aktive fane (hver fane husker sin egen uge)
 Object.defineProperty(UI, 'wid', {
   get() { return isForty() ? UI.fortyWeekId : UI.weekId; },
-  set(v) { if (isForty()) UI.fortyWeekId = v; else UI.weekId = v; },
+  // Vælger man selv en uge, stopper siden med at skifte uge automatisk
+  set(v) { UI.autoWeek = false; if (isForty()) UI.fortyWeekId = v; else UI.weekId = v; },
 });
 
 // Første gang (ingen uger overhovedet): opret denne uge, så siden ikke er tom.
 // Er denne uge slettet med vilje, oprettes den ikke igen.
 if (!Object.keys(S.weeks).length) createWeek(UI.weekId);
+
+// Den mest relevante uge: denne raid-uge, hvis den er oprettet, ellers den næste oprettede.
+// Raid-ugen skifter på reset-dagen (onsdag), så fra onsdag vises den nye uge.
+function relevantWeek() {
+  const cur = resetOf(today());
+  return Object.keys(S.weeks).sort().find(k => k >= cur) || cur;
+}
+// Hold den automatiske uge opdateret, også hvis siden står åben hen over reset-dagen
+function followWeek() {
+  if (!UI.autoWeek || UI.weekId === relevantWeek()) return;
+  UI.weekId = relevantWeek();
+  if (UI.tab === 'week' && !UI.modal && !UI.imp) render();
+}
+setInterval(followWeek, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) followWeek(); });
 syncAll();
 UI.snap = JSON.stringify(S);
 
@@ -895,6 +911,7 @@ function benchList(wid, r) {
 
 // ---------- 6. Visninger ----------
 function render() {
+  if (UI.autoWeek) UI.weekId = relevantWeek();
   $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
@@ -909,8 +926,14 @@ function viewWeek() {
   const forty = isForty();
   const wid = UI.wid;
   const w = WK()[wid];
-  const weekIds = Object.keys(WK()).sort().reverse();
-  if (!weekIds.includes(wid)) weekIds.unshift(wid);
+  // Uger fra denne raid-uge og frem (nærmeste først) – tidligere uger ligger under "Old raids"
+  const cur = resetOf(today());
+  const all = Object.keys(WK()).sort();
+  const weekIds = all.filter(k => k >= cur);
+  const oldIds = all.filter(k => k < cur).reverse();
+  const isOld = !!WK()[wid] && wid < cur;
+  if (!isOld && !weekIds.includes(wid)) { weekIds.push(wid); weekIds.sort(); }
+  const opt = k => `<option value="${k}" ${k === wid ? 'selected' : ''}>${weekLabel(k)} · ${weekSpan(k)}${WK()[k] ? '' : ' (not created)'}</option>`;
   // "New week": de næste uger, der ikke er oprettet endnu
   const newIds = [];
   for (let k = resetOf(today()), n = 0; n < 10; k = addDays(k, 7), n++) if (!WK()[k]) newIds.push(k);
@@ -921,9 +944,17 @@ function viewWeek() {
       <div>
         <div class="label">Raid week</div>
         <div class="row">
-          <select class="week-select" data-chg="weekPick">${weekIds.map(k => `<option value="${k}" ${k === wid ? 'selected' : ''}>${weekLabel(k)} · ${weekSpan(k)}${WK()[k] ? '' : ' (not created)'}</option>`).join('')}</select>
+          <select class="week-select" data-chg="weekPick">${isOld ? '<option value="" selected>— Old raid —</option>' : ''}${weekIds.map(opt).join('')}</select>
           ${w ? `<span class="pill ${w.final ? 'ok' : ''}">${w.final ? 'Final' : 'Draft'}</span>` : ''}
+          ${UI.autoWeek ? '' : `<button class="btn small ghost" data-act="weekToday" title="Go back to the current raid week">This week</button>`}
         </div>
+      </div>
+      <div>
+        <div class="label">Old raids</div>
+        <select class="week-select old" data-chg="weekPick" ${oldIds.length ? '' : 'disabled'}>
+          ${isOld ? '' : `<option value="" selected>${oldIds.length ? `${oldIds.length} earlier week${oldIds.length === 1 ? '' : 's'}…` : 'No old raids yet'}</option>`}
+          ${oldIds.map(opt).join('')}
+        </select>
       </div>
       <span class="spacer"></span>
       ${w ? `<button class="btn danger" data-act="deleteWeek" title="Delete this raid week">Delete week</button>` : ''}
@@ -1713,7 +1744,7 @@ const ACT = {
     try { localStorage.setItem('raidroster.theme', next); } catch (e) { /* ignorer */ }
   },
   weekNav(d) { UI.wid = addDays(UI.wid, +d.d); render(); },
-  weekToday() { UI.wid = resetOf(today()); render(); },
+  weekToday() { UI.autoWeek = true; UI.weekId = relevantWeek(); render(); },
 
   // Import (på 40-man-fanen åbnes 40-man-dialogen)
   openImport(d) { UI.imp = { text: '', forDay: d.date || null, forty: true }; renderDialog(); },
@@ -1741,7 +1772,7 @@ const ACT = {
         try {
           const ev = parseRaidHelper(await fetchEvent(line));
           const { wid, day } = importFortyEvent(ev, imp.forDay || ev.date);
-          UI.weekId = wid;
+          UI.wid = wid;
           done.push(`"${ev.title}" → ${fmtDay(day.date)}`);
         } catch (e) { failed.push(e); }
       }
@@ -1762,7 +1793,7 @@ const ACT = {
         try {
           const parsed = parseRaidHelper(await fetchEvent(line));
           const { wid, day } = importIntoDay(parsed, parsed.date);
-          UI.weekId = wid;
+          UI.wid = wid;
           done.push(`${fmtDay(day.date)} (${parsed.signups.length})`);
         } catch (e) { failed.push(e); }
       }
@@ -1787,7 +1818,7 @@ const ACT = {
     const { parsed, date, target } = UI.imp;
     const { wid, day } = importIntoDay(parsed, date, target);
     UI.imp = null;
-    UI.weekId = wid;
+    UI.wid = wid;
     UI.tab = 'week';
     commit(`Imported ${parsed.signups.length} signups for ${fmtDay(day.date)} (${parsed.title})`);
     toast(`${parsed.signups.length} signups imported`);
