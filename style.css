@@ -152,6 +152,8 @@ textarea { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, 
 .week-select { font-weight: 700; font-size: 14px; min-width: 230px; padding: 7px 10px; }
 .week-status { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 
+.old-raids .label { font-size: 10px; }
+.old-select { font-size: 12px; padding: 4px 8px; min-width: 0; max-width: 190px; opacity: .85; }
 .pill.todo { background: none; border: 1px solid var(--line-2); color: var(--muted); }
 button.pill { border: 1px solid transparent; cursor: pointer; font-family: inherit; }
 button.pill.todo { border-color: var(--line-2); }

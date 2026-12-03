@@ -947,24 +947,25 @@ function viewWeek() {
           <select class="week-select" data-chg="weekPick">${isOld ? '<option value="" selected>— Old raid —</option>' : ''}${weekIds.map(opt).join('')}</select>
           ${w ? `<span class="pill ${w.final ? 'ok' : ''}">${w.final ? 'Final' : 'Draft'}</span>` : ''}
           ${UI.autoWeek ? '' : `<button class="btn small ghost" data-act="weekToday" title="Go back to the current raid week">This week</button>`}
+          ${w ? `<button class="btn danger" data-act="deleteWeek" title="Delete this raid week">Delete week</button>` : ''}
+          <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
         </div>
       </div>
-      <div>
-        <div class="label">Old raids</div>
-        <select class="week-select old" data-chg="weekPick" ${oldIds.length ? '' : 'disabled'}>
-          ${isOld ? '' : `<option value="" selected>${oldIds.length ? `${oldIds.length} earlier week${oldIds.length === 1 ? '' : 's'}…` : 'No old raids yet'}</option>`}
-          ${oldIds.map(opt).join('')}
-        </select>
-      </div>
       <span class="spacer"></span>
-      ${w ? `<button class="btn danger" data-act="deleteWeek" title="Delete this raid week">Delete week</button>` : ''}
-      <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
       <div>
-        <div class="small muted" style="margin-bottom:4px">New week</div>
+        <div class="label">New week</div>
         <div class="row">
           <select id="new-week">${newIds.map(k => `<option value="${k}">${weekLabel(k)} · ${weekSpan(k)}</option>`).join('') || '<option value="">All weeks created</option>'}</select>
           <button class="btn" data-act="createWeek" ${newIds.length ? '' : 'disabled'}>Create week</button>
         </div>
+      </div>
+      <span class="spacer"></span>
+      <div class="old-raids">
+        <div class="label">Old raids</div>
+        <select class="old-select" data-chg="weekPick" ${oldIds.length ? '' : 'disabled'}>
+          ${isOld ? '' : `<option value="" selected>${oldIds.length ? `${oldIds.length} earlier week${oldIds.length === 1 ? '' : 's'}…` : 'No old raids yet'}</option>`}
+          ${oldIds.map(opt).join('')}
+        </select>
       </div>
     </div>
     ${w ? weekChecklist(wid, w) : ''}
