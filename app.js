@@ -75,6 +75,7 @@ const DEFAULT_SETTINGS = {
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
+  firstWeek: '2026-12-09', // første raid-uge (WoW Forever åbner 9. dec) – tidligere uger vises ikke i ugevælgeren
   // Raid-skabeloner. "lockout": raids med samme lockout kan en spiller kun være i én af pr. uge.
   // day: 0 = søndag, 1 = mandag … 4 = torsdag
   // Ugens raids som et træ: 40-man → 20-man A/B → 10-man A/AA (under A) og B/BB (under B)
@@ -489,15 +490,21 @@ Object.defineProperty(UI, 'wid', {
   set(v) { UI.autoWeek = false; if (isForty()) UI.fortyWeekId = v; else UI.weekId = v; },
 });
 
-// Første gang (ingen uger overhovedet): opret denne uge, så siden ikke er tom.
-// Er denne uge slettet med vilje, oprettes den ikke igen.
-if (!Object.keys(S.weeks).length) createWeek(UI.weekId);
 
-// Den mest relevante uge: denne raid-uge, hvis den er oprettet, ellers den næste oprettede.
+// Den mest relevante uge: denne raid-uge (dog tidligst "First raid week").
 // Raid-ugen skifter på reset-dagen (onsdag), så fra onsdag vises den nye uge.
 function relevantWeek() {
   const cur = resetOf(today());
-  return Object.keys(S.weeks).sort().find(k => k >= cur) || cur;
+  const first = S.settings.firstWeek ? resetOf(S.settings.firstWeek) : cur;
+  return first > cur ? first : cur;
+}
+// Alle uger findes bare: en uge oprettes automatisk, første gang den vises (aldrig uger i fortiden)
+function ensureWeek(wid) {
+  if (WK()[wid] || wid < resetOf(today())) return;
+  createWeek(wid);
+  syncAll();
+  UI.snap = JSON.stringify(S);
+  save();
 }
 // Hold den automatiske uge opdateret, også hvis siden står åben hen over reset-dagen
 function followWeek() {
@@ -912,6 +919,8 @@ function benchList(wid, r) {
 // ---------- 6. Visninger ----------
 function render() {
   if (UI.autoWeek) UI.weekId = relevantWeek();
+  let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { /* CLOUD ikke klar endnu */ }
+  if (UI.tab === 'week' && cloudOk) ensureWeek(UI.weekId);
   $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
@@ -926,17 +935,18 @@ function viewWeek() {
   const forty = isForty();
   const wid = UI.wid;
   const w = WK()[wid];
-  // Uger fra denne raid-uge og frem (nærmeste først) – tidligere uger ligger under "Old raids"
+  // Ugevælgeren: denne raid-uge og de næste 12 uger (de oprettes automatisk, når man vælger dem).
+  // Tidligere uger ligger under "Old raids".
   const cur = resetOf(today());
+  const start = relevantWeek();
   const all = Object.keys(WK()).sort();
-  const weekIds = all.filter(k => k >= cur);
+  const weekIds = all.filter(k => k >= start);
+  for (let k = start, n = 0; n < 13; k = addDays(k, 7), n++) if (!weekIds.includes(k)) weekIds.push(k);
   const oldIds = all.filter(k => k < cur).reverse();
   const isOld = !!WK()[wid] && wid < cur;
-  if (!isOld && !weekIds.includes(wid)) { weekIds.push(wid); weekIds.sort(); }
-  const opt = k => `<option value="${k}" ${k === wid ? 'selected' : ''}>${weekLabel(k)} · ${weekSpan(k)}${WK()[k] ? '' : ' (not created)'}</option>`;
-  // "New week": de næste uger, der ikke er oprettet endnu
-  const newIds = [];
-  for (let k = resetOf(today()), n = 0; n < 10; k = addDays(k, 7), n++) if (!WK()[k]) newIds.push(k);
+  if (!isOld && !weekIds.includes(wid)) weekIds.push(wid);
+  weekIds.sort();
+  const opt = k => `<option value="${k}" ${k === wid ? 'selected' : ''}>${weekLabel(k)} · ${weekSpan(k)}${k === cur ? ' (this week)' : ''}</option>`;
 
   const head = `
   <section class="card">
@@ -947,19 +957,11 @@ function viewWeek() {
           <select class="week-select" data-chg="weekPick">${isOld ? '<option value="" selected>— Old raid —</option>' : ''}${weekIds.map(opt).join('')}</select>
           ${w ? `<span class="pill ${w.final ? 'ok' : ''}">${w.final ? 'Final' : 'Draft'}</span>` : ''}
           ${UI.autoWeek ? '' : `<button class="btn small ghost" data-act="weekToday" title="Go back to the current raid week">This week</button>`}
-          ${w ? `<button class="btn danger" data-act="deleteWeek" title="Delete this raid week">Delete week</button>` : ''}
-          <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
         </div>
       </div>
       <span class="spacer"></span>
-      <div>
-        <div class="label">New week</div>
-        <div class="row">
-          <select id="new-week">${newIds.map(k => `<option value="${k}">${weekLabel(k)} · ${weekSpan(k)}</option>`).join('') || '<option value="">All weeks created</option>'}</select>
-          <button class="btn" data-act="createWeek" ${newIds.length ? '' : 'disabled'}>Create week</button>
-        </div>
-      </div>
-      <span class="spacer"></span>
+      ${w ? `<button class="btn danger" data-act="deleteWeek" title="Empty this raid week: signups, rosters and notes are removed">${wid < cur ? 'Remove week' : 'Reset week'}</button>` : ''}
+      <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
       <div class="old-raids">
         <div class="label">Old raids</div>
         <select class="old-select" data-chg="weekPick" ${oldIds.length ? '' : 'disabled'}>
@@ -971,14 +973,7 @@ function viewWeek() {
     ${w ? weekChecklist(wid, w) : ''}
   </section>`;
 
-  if (!w) {
-    return head + (forty
-      ? `<div class="card empty"><p><b>No 40-man raids in ${weekLabel(wid)} yet.</b></p>
-          <p>Click <b>Import from Raid-Helper</b> and paste one or two event links. The week, the raid day and the 40-man raid are created when you import.</p>
-          <p><button class="btn primary" data-act="openImportAll">⇩ Import from Raid-Helper</button></p></div>`
-      : `<div class="card empty"><p><b>${weekLabel(wid)} is not created yet.</b></p>
-          <p>Choose it under <b>New week</b> and click <b>Create week</b>.</p></div>`);
-  }
+  if (!w) return head + `<div class="card empty"><p><b>${weekLabel(wid)} has no raids.</b></p><p>Pick a week in <b>Raid week</b>.</p></div>`;
   const raids = sortRaids(w.raids);
   return head
     + (raids.length ? `<div class="summary">${raids.map(summaryCard).join('')}</div>` : '')
@@ -1516,6 +1511,7 @@ function viewSettings() {
     <div class="kv">
       <label>Team name</label><input type="text" value="${esc(st.teamName)}" data-chg="setting" data-f="teamName">
       <label>Reset day</label><select data-chg="setting" data-f="resetDay" data-num="1">${DAYS.map((d, i) => `<option value="${i}" ${i === +st.resetDay ? 'selected' : ''}>${d}</option>`).join('')}</select>
+      <label>First raid week</label><span><input type="date" value="${esc(st.firstWeek || '')}" data-chg="setting" data-f="firstWeek"> <span class="small muted">weeks before this are not offered in the week picker</span></span>
       <label>Raid time</label><span><input type="time" value="${esc(st.raidTime || '')}" data-chg="setting" data-f="raidTime"> <span class="small muted">start time for raid days you create (imported events use their own time)</span></span>
       <label>Bench bonus</label><span><input type="number" value="${st.benchBonus}" data-chg="setting" data-f="benchBonus" data-num="1" style="width:80px"> <span class="small muted">points per bench in the last 4 weeks (auto-fill)</span></span>
       <label>Prio bonus</label><span><input type="number" value="${st.prioBonus}" data-chg="setting" data-f="prioBonus" data-num="1" style="width:80px"> <span class="small muted">points for players marked prio</span></span>
@@ -1827,14 +1823,6 @@ const ACT = {
 
   // Uge
   undo() { undo(); },
-  createWeek() {
-    const wid = $('new-week').value;
-    if (!wid || WK()[wid]) return;
-    // 40-man: tom uge – raid-dage og raids oprettes, når man importerer eller tilføjer en dag
-    if (isForty()) S.forty.weeks[wid] = emptyWeek(); else createWeek(wid);
-    UI.wid = wid;
-    commit(`Created ${tabTag()}${weekLabel(wid)} (${weekSpan(wid)})`);
-  },
   splitFrom40(d) { const { wid, r } = raidOf(d); splitFrom40(wid, r); },
   addFortyRaid() {
     const w = WK()[UI.wid];
@@ -1843,17 +1831,16 @@ const ACT = {
     w.raids.push(r);
     commit(`Created 40-man raid (${fmtDay(r.date)})`);
   },
+  // "Reset week": tømmer ugen (nye tomme raids fra skabelonerne). En gammel uge fjernes helt.
   async deleteWeek() {
     const wid = UI.wid;
     const w = WK()[wid];
     if (!w) return;
-    const n = w.raids.reduce((s, r) => s + r.roster.length, 0) + w.days.reduce((s, d) => s + d.signups.length, 0);
-    if (!await ask(`Delete ${weekLabel(wid)} (${weekSpan(wid)})?${n ? ' Its signups and rosters are deleted too, and it no longer counts in Attendance.' : ''} You can use Undo right after if it was a mistake.`, 'Delete')) return;
+    const past = wid < resetOf(today());
+    if (!await ask(`${past ? 'Remove' : 'Reset'} ${weekLabel(wid)} (${weekSpan(wid)})? Its signups, rosters and notes are removed${past ? ' and it no longer counts in Attendance' : ' and the raids start empty again'}. You can use Undo right after if it was a mistake.`, past ? 'Remove' : 'Reset')) return;
     delete WK()[wid];
-    // Vis den nærmeste uge, der stadig findes
-    const left = Object.keys(WK()).sort();
-    UI.wid = left.find(k => k >= wid) || left[left.length - 1] || resetOf(today());
-    commit(`Deleted ${tabTag()}${weekLabel(wid)} (${weekSpan(wid)})`);
+    if (past) UI.autoWeek = true; else { createWeek(wid); UI.wid = wid; }
+    commit(`${past ? 'Removed' : 'Reset'} ${weekLabel(wid)} (${weekSpan(wid)})`);
   },
   togglePosted() {
     const w = WK()[UI.wid];
@@ -2136,7 +2123,7 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
