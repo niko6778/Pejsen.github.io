@@ -562,12 +562,12 @@ function toast(msg) {
 
 
 // ---------- 4. Raid-Helper import ----------
-// Læser JSON fra Raid-Helper (https://raid-helper.dev/api/v2/events/<id>)
+// Læser JSON fra Raid-Helper (https://raid-helper.xyz/api/v4/events/<id>)
 function parseRaidHelper(text) {
   let obj;
   try { obj = JSON.parse(text); } catch (e) { throw new Error('That is not valid JSON. Open the data link, select all (Ctrl+A), copy and paste again.'); }
   const list = obj.signUps || obj.signups;
-  if (!Array.isArray(list)) throw new Error('No signups found. Make sure you copy the data link (api/v2/events/…), not the normal event page.');
+  if (!Array.isArray(list)) throw new Error('No signups found. Make sure you copy the data link (api/v4/events/…), not the normal event page.');
 
   let date = null;
   const ts = obj.startTime || obj.unixtime;
@@ -613,7 +613,7 @@ async function fetchEvent(input) {
   if (t.startsWith('{')) return t;
   const m = t.match(/(\d{15,21})/);
   if (!m) throw new Error('Could not find an event ID. Paste the event link, the ID or the JSON data.');
-  const url = `https://raid-helper.dev/api/v2/events/${m[1]}`;
+  const url = `https://raid-helper.xyz/api/v4/events/${m[1]}`; // v4 virker direkte fra browseren (v2 gør ikke)
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -623,6 +623,88 @@ async function fetchEvent(input) {
     e.url = url;
     throw e;
   }
+}
+
+// ----- Automatisk import fra Raid-Helper -----
+// Ugens events hentes selv, når ugen vises (højst hvert 10. minut), og med knappen "Sync Raid-Helper".
+// Events, der allerede er importeret, opdateres altid (kræver ingen nøgle).
+// Nye events findes via Raid-Helpers liste over serverens events. Den kræver serverens API-nøgle i en
+// header, og det tillader Raid-Helper ikke fra en browser – derfor går listen gennem en lille
+// Cloudflare Worker (tools/raidhelper-worker.js), som har nøglen. Workerens adresse står i Settings.
+const RH = { busy: {}, last: {}, err: {} };
+const RH_EVERY = 10 * 60 * 1000;
+function parseChannelLink(s) {
+  const m = String(s || '').match(/channels\/(\d{15,21})\/(\d{15,21})/);
+  return m ? { server: m[1], channel: m[2] } : null;
+}
+// Find et event (id) i ugen: ny form (day.events) eller ældre enkelt-import (day.eventId)
+function findWeekEvent(wid, id) {
+  for (const d of (WK()[wid] || {}).days || []) {
+    const e = (d.events || []).find(x => x.id === id);
+    if (e) return { day: d, signups: e.signups, title: e.title };
+    if (!d.events && d.eventId === id) return { day: d, signups: d.signups, title: d.eventTitle };
+  }
+  return null;
+}
+async function listWeekEvents(wid) {
+  const ids = new Set();
+  for (const d of (WK()[wid] || {}).days || []) { if (d.eventId) ids.add(d.eventId); for (const e of d.events || []) if (e.id) ids.add(e.id); }
+  const proxy = (S.settings.rhProxy || '').trim();
+  if (proxy) {
+    const d0 = parseIso(wid);
+    const start = Math.floor(new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime() / 1000);
+    const u = new URL(proxy);
+    u.searchParams.set('start', start);
+    u.searchParams.set('end', start + 7 * 86400 - 1);
+    const ch = parseChannelLink(S.settings.rhChannel);
+    if (ch) u.searchParams.set('channel', ch.channel);
+    const res = await fetch(u);
+    if (!res.ok) throw new Error(`the Raid-Helper event list answered HTTP ${res.status}`);
+    const j = await res.json();
+    for (const e of j.events || j.postedEvents || []) if (e.id) ids.add(String(e.id));
+  }
+  return [...ids];
+}
+async function rhSyncWeek(wid, manual) {
+  if (RH.busy[wid]) return;
+  RH.busy[wid] = true; RH.err[wid] = '';
+  if (manual) render();
+  const changed = [], failed = [];
+  try {
+    for (const id of await listWeekEvents(wid)) {
+      try {
+        const ev = parseRaidHelper(await fetchEvent(id));
+        const prev = findWeekEvent(wid, ev.id);
+        if (!prev && resetOf(ev.date) !== wid) continue; // et nyt event i en anden uge
+        if (prev && prev.title === ev.title && JSON.stringify(prev.signups) === JSON.stringify(ev.signups)) continue; // uændret
+        importFortyEvent(ev, prev ? prev.day.date : ev.date);
+        changed.push(`"${ev.title}" (${ev.signups.length})`);
+      } catch (e) { failed.push(e); }
+    }
+  } catch (e) { failed.push(e); }
+  RH.busy[wid] = false; RH.last[wid] = Date.now();
+  if (failed.length) RH.err[wid] = `${failed.length} could not be read: ${failed[0].message}`;
+  if (changed.length) commit(`Raid-Helper sync ${weekLabel(wid)}: ${changed.join(', ')}`);
+  else if (UI.tab === 'week' && UI.weekId === wid && !UI.modal && !UI.imp) render();
+  if (manual) toast(changed.length ? `Updated ${changed.length} event${changed.length > 1 ? 's' : ''}` : failed.length ? 'Raid-Helper sync failed' : 'Already up to date');
+}
+// Kaldes efter hver visning og hvert minut: synk den viste uge, hvis det er længe siden
+function maybeAutoSync() {
+  if (UI.tab !== 'week' || document.hidden) return;
+  let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { cloudOk = false; }
+  const wid = UI.weekId, w = S.weeks[wid];
+  if (!cloudOk || !w || wid < resetOf(today()) || RH.busy[wid]) return;
+  if (Date.now() - (RH.last[wid] || 0) < RH_EVERY) return;
+  const hasEvents = w.days.some(d => d.eventId || (d.events && d.events.length));
+  if (!hasEvents && !(S.settings.rhProxy || '').trim()) return;
+  rhSyncWeek(wid, false);
+}
+setInterval(maybeAutoSync, 60000);
+function syncLine(wid) {
+  const hasSource = (S.settings.rhProxy || '').trim();
+  const t = RH.last[wid];
+  const when = t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '';
+  return `<span class="small muted">${RH.busy[wid] ? 'Syncing with Raid-Helper…' : t ? `Raid-Helper synced ${when}` : hasSource ? 'Syncs with Raid-Helper automatically' : 'Imported events update automatically'}${RH.err[wid] ? ` · <span style="color:var(--warn)">${esc(RH.err[wid])}</span>` : ''}</span>`;
 }
 
 // Opret/opdater spillere ud fra tilmeldingerne
@@ -927,6 +1009,7 @@ function render() {
   const views = { week: viewWeek, forty: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings };
   $('view').innerHTML = (views[UI.tab] || viewWeek)();
   renderDialog();
+  setTimeout(maybeAutoSync, 0);
 }
 
 // ----- Uge -----
@@ -935,14 +1018,14 @@ function viewWeek() {
   const forty = isForty();
   const wid = UI.wid;
   const w = WK()[wid];
-  // Ugevælgeren: denne raid-uge og de næste 12 uger (de oprettes automatisk, når man vælger dem).
-  // Tidligere uger ligger under "Old raids".
+  // Ugevælgeren: denne raid-uge og de næste 8 uger (de oprettes automatisk, når man vælger dem).
+  // Tidligere uger ligger under "Old raids" (de sidste 10 uger). Ældre uger slettes ikke – de tæller stadig i Attendance og parses.
   const cur = resetOf(today());
   const start = relevantWeek();
   const all = Object.keys(WK()).sort();
   const weekIds = all.filter(k => k >= start);
-  for (let k = start, n = 0; n < 13; k = addDays(k, 7), n++) if (!weekIds.includes(k)) weekIds.push(k);
-  const oldIds = all.filter(k => k < cur).reverse();
+  for (let k = start, n = 0; n < 9; k = addDays(k, 7), n++) if (!weekIds.includes(k)) weekIds.push(k);
+  const oldIds = all.filter(k => k < cur && (k >= addDays(cur, -70) || k === wid)).reverse();
   const isOld = !!WK()[wid] && wid < cur;
   if (!isOld && !weekIds.includes(wid)) weekIds.push(wid);
   weekIds.sort();
@@ -1195,8 +1278,10 @@ function raidDaysSection(wid, w) {
     <div class="row" style="align-items:flex-start">
       <div><h3>Raid days</h3><p class="small muted" style="margin:4px 0 0">${isForty()
         ? 'Import one or two Raid-Helper events per raid day – their signups are merged into one team, so a player who signed up in both counts once. The raid day and its 40-man raid are created when you import.'
-        : 'Import each day from Raid-Helper, or all days at once.'} Numbers after + can play that role as off-spec.</p></div>
+        : 'Signups come from Raid-Helper automatically – or import a day by hand.'} Numbers after + can play that role as off-spec.</p>
+        ${wid >= resetOf(today()) ? `<div style="margin-top:4px">${syncLine(wid)}</div>` : ''}</div>
       <span class="spacer"></span>
+      ${wid >= resetOf(today()) ? `<button class="btn" data-act="syncRaidHelper" ${RH.busy[wid] ? 'disabled' : ''} title="Fetch this week's Raid-Helper events now">⟳ Sync Raid-Helper</button>` : ''}
       <button class="btn primary" data-act="openImportAll">Import all days</button>
       <input type="date" id="new-day" value="${addDays(wid, 1)}" min="${wid}" max="${addDays(wid, 6)}">
       <button class="btn" data-act="addDay">Add raid day</button>
@@ -1573,6 +1658,7 @@ function viewSettings() {
       <td><button class="btn small danger" data-act="delBuff" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
 
+  ${raidHelperCard()}
   ${accessCard()}
 
   <div class="card">
@@ -1626,7 +1712,7 @@ function renderDialog() {
       <p class="small muted" style="margin-top:0">${imp.all
         ? 'Paste the <b>event links</b> or <b>event IDs</b> from Raid-Helper, <b>one per line</b>. Each event goes to the raid day with its date.'
         : 'Paste the <b>event link</b> or the <b>event ID</b> from Raid-Helper (in Discord: right-click the event → Copy ID).'}
-      If that does not work, open <code>https://raid-helper.dev/api/v2/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here${imp.all ? ' (one event at a time)' : ''}.</p>
+      If that does not work, open <code>https://raid-helper.xyz/api/v4/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here${imp.all ? ' (one event at a time)' : ''}.</p>
       <textarea id="imp-text" placeholder="https://raid-helper.dev/event/1234567890123456789${imp.all ? '\nhttps://raid-helper.dev/event/…' : '  –  or JSON'}">${esc(imp.text || '')}</textarea>
       ${imp.error ? `<div class="error">${esc(imp.error)}${links}</div>` : ''}
       <div class="actions">
@@ -1667,7 +1753,7 @@ function renderFortyDialog(d, imp) {
     <h3>${imp.forDay ? `Import signups for ${esc(fmtDay(imp.forDay))}` : 'Import Raid-Helper events'}</h3>
     <p class="small muted" style="margin-top:0">Paste the <b>event links</b> or <b>event IDs</b> from Raid-Helper, <b>one per line</b>.
     ${imp.forDay ? 'All events go to this raid day, and their signups are merged into one list.' : 'Each event goes to the raid day with its date. Events on the same date are merged into one list.'}
-    An event that is already imported is updated. If fetching does not work, open <code>https://raid-helper.dev/api/v2/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here – one event at a time.</p>
+    An event that is already imported is updated. If fetching does not work, open <code>https://raid-helper.xyz/api/v4/events/&lt;ID&gt;</code>, select all (Ctrl+A), copy and paste the text here – one event at a time.</p>
     <textarea id="imp-text" placeholder="https://raid-helper.dev/event/1234567890123456789\nhttps://raid-helper.dev/event/…">${esc(imp.text || '')}</textarea>
     ${imp.error ? `<div class="error">${esc(imp.error)}${links}</div>` : ''}
     <div class="actions">
@@ -1823,6 +1909,7 @@ const ACT = {
 
   // Uge
   undo() { undo(); },
+  syncRaidHelper() { rhSyncWeek(UI.wid, true); },
   splitFrom40(d) { const { wid, r } = raidOf(d); splitFrom40(wid, r); },
   addFortyRaid() {
     const w = WK()[UI.wid];
@@ -2123,7 +2210,7 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', rhChannel: 'Raid-Helper channel', rhProxy: 'Raid-Helper event list address', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
@@ -2418,6 +2505,19 @@ ACT.removeOfficer = async d => {
 };
 
 // Settings-kortet "Access"
+// Settings: hvor Raid-Helper-events hentes fra
+function raidHelperCard() {
+  const st = S.settings;
+  const ch = parseChannelLink(st.rhChannel);
+  return `<div class="card">
+    <h3 style="margin-bottom:6px">Raid-Helper</h3>
+    <p class="small muted" style="margin:0 0 10px">Signups for the shown week are fetched automatically (every 10 minutes while the page is open, or with <b>⟳ Sync Raid-Helper</b>). Events that are already imported always update. To find <i>new</i> events by themselves, the page needs the event list address below. Every raid is saved in the shared database, also old weeks, so Attendance and parses keep their history.</p>
+    <div class="kv">
+      <label>Signup channel</label><span><input type="text" value="${esc(st.rhChannel || '')}" data-chg="setting" data-f="rhChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">${ch ? 'only events from this channel' : 'Discord link to the channel with the signups (right-click the channel → Copy Link)'}</span></span>
+      <label>Event list address</label><span><input type="text" value="${esc(st.rhProxy || '')}" data-chg="setting" data-f="rhProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px"> <span class="small muted">the Cloudflare Worker that holds the Raid-Helper API key</span></span>
+    </div>
+  </div>`;
+}
 function accessCard() {
   if (!CLOUD.enabled || !CLOUD.user) {
     return `<div class="card"><h3 style="margin-bottom:6px">Access</h3><p class="small muted" style="margin:0">Sign in to manage who can see and edit the roster.</p></div>`;
