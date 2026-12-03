@@ -1089,10 +1089,11 @@ function viewWeek() {
       : `<select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>`}</div>`;
 }
 
-// Del en gruppe spillere i flere raids af samme størrelse (fx 40 → 20 A + 20 B, eller 20 A → 10 A + 10 AA).
-// Rækkefølge: 1) Prio-spillere på deres hold  2) tanks og healers fordeles jævnt  3) buff-klasser til de raids
-// der mangler buffen  4) resten efter hold-ønske, ellers hvor der er plads  5) mangler et raid en tank/healer,
-// skifter en DPS med den rolle som off-spec over.
+// Fyld en gruppe spillere ind i flere raids af samme størrelse, fra venstre mod højre
+// (fx 40 → 20 A, så 20 B; eller 20 A → 10 A, så 10 AA). Spillerne tages i tilmeldingsrækkefølge (tidligst først).
+// 1) Prio-spillere sættes på deres hold  2) Raidene fyldes ét ad gangen: først tanks og healers, så buff-klasser,
+// så resten (DPS først, overskydende tanks/healers sidst). Spillere der ønsker et senere hold, tages sidst.
+// 3) Mangler et raid en tank/healer, skifter en DPS med den rolle som off-spec over.
 function splitRoster(members, targets) {
   const cat = teamCat(targets[0]);
   const out = new Map(targets.map(t => [t, []]));
@@ -1101,40 +1102,30 @@ function splitRoster(members, targets) {
   const room = t => out.get(t).length < t.size;
   const pref = m => (S.players[m.p] && S.players[m.p]['team' + cat]) || '';
   const isPrio = m => !!(S.players[m.p] && S.players[m.p].prio);
+  const isTH = m => ['Tank', 'Healer'].includes(roleOf(m.c, m.s));
   const put = (m, t, o) => { out.get(t).push({ p: m.p, c: (o || m).c, s: (o || m).s }); left.splice(left.indexOf(m), 1); };
-  const byPref = (m, list) => list.slice().sort((a, b) => (b.team === pref(m)) - (a.team === pref(m)));
   // 1) Prio
   for (const m of left.filter(m => isPrio(m) && targets.some(t => t.team === pref(m)))) {
     const t = targets.find(t => t.team === pref(m));
     if (room(t)) put(m, t);
   }
-  // 2) Tanks og healers
-  for (const role of ['Tank', 'Healer']) {
-    for (const m of left.filter(m => roleOf(m.c, m.s) === role)) {
-      const need = t => (role === 'Tank' ? t.tanks : t.healers) - roleIn(t, role);
-      const t = byPref(m, targets.filter(t => room(t) && need(t) > 0)).sort((a, b) => need(b) - need(a) || (b.team === pref(m)) - (a.team === pref(m)))[0];
-      if (t) put(m, t);
+  // 2) Fyld raidene ét ad gangen
+  targets.forEach((t, i) => {
+    const later = targets.slice(i + 1).map(x => x.team);
+    const order = list => list.slice().sort((a, b) => later.includes(pref(a)) - later.includes(pref(b)));
+    for (const role of ['Tank', 'Healer']) {
+      const need = () => (role === 'Tank' ? t.tanks : t.healers) - roleIn(t, role);
+      for (const m of order(left.filter(m => roleOf(m.c, m.s) === role))) { if (need() <= 0 || !room(t)) break; put(m, t); }
     }
-  }
-  // 3) Buffs
-  for (const t of targets) {
     for (const b of raidBuffs(t).filter(b => !b.optional)) {
-      while (room(t) && out.get(t).filter(e => buffMatch(b, e.c, e.s)).length < b.min) {
-        const cands = left.filter(m => buffMatch(b, m.c, m.s) && !['Tank', 'Healer'].includes(roleOf(m.c, m.s)));
-        const m = cands.find(m => pref(m) === t.team) || cands.find(m => !pref(m) || !targets.some(x => x.team === pref(m))) || cands[0];
-        if (!m) break;
+      for (const m of order(left.filter(m => buffMatch(b, m.c, m.s) && !isTH(m)))) {
+        if (!room(t) || out.get(t).filter(e => buffMatch(b, e.c, e.s)).length >= b.min) break;
         put(m, t);
       }
     }
-  }
-  // 4) Resten: hold-ønske, ellers raidet med mest plads (DPS først, overskydende tanks/healers sidst)
-  left.sort((a, b) => ['Tank', 'Healer'].includes(roleOf(a.c, a.s)) - ['Tank', 'Healer'].includes(roleOf(b.c, b.s)));
-  for (const m of left.slice()) {
-    const own = targets.find(t => t.team === pref(m) && room(t));
-    const t = own || targets.filter(room).sort((a, b) => (b.size - out.get(b).length) - (a.size - out.get(a).length))[0];
-    if (t) put(m, t);
-  }
-  // 5) Mangler en rolle: brug en off-spec
+    for (const m of [...order(left.filter(m => !isTH(m))), ...order(left.filter(isTH))]) { if (!room(t)) break; put(m, t); }
+  });
+  // 3) Mangler en rolle: brug en off-spec
   for (const t of targets) {
     for (const role of ['Tank', 'Healer']) {
       const need = (role === 'Tank' ? t.tanks : t.healers);
@@ -1154,18 +1145,22 @@ async function splitFrom40(wid, r40) {
   const w = S.weeks[wid];
   const t20 = S.settings.teams['20'] || [];
   const twenties = w.raids.filter(r => r.size > 10 && r.size <= 20).sort((a, b) => t20.indexOf(a.team) - t20.indexOf(b.team));
-  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && r.team && teamParent(r.team) === r20.team);
+  const t10 = S.settings.teams['10'] || [];
+  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
   const all = [...twenties, ...twenties.flatMap(tensOf)];
   const filled = all.filter(r => r.roster.length);
   if (filled.length && !await ask(`Replace the rosters of ${filled.map(r => r.name).join(', ')} with a split of the 40-man roster?`, 'Split')) return;
-  const members = r40.roster.map(e => ({ p: e.p, c: e.c, s: e.s }));
+  // Tilmeldingsrækkefølge: tidligst tilmeldt først
+  const signedAt = pid => { const su = r40.signups.find(x => x.p === pid); return (su && su.t) || 9e15; };
+  const bySignup = list => list.slice().sort((a, b) => signedAt(a.p) - signedAt(b.p));
+  const members = bySignup(r40.roster.map(e => ({ p: e.p, c: e.c, s: e.s })));
   const s1 = splitRoster(members, twenties);
   let benched = s1.bench.length;
   for (const r20 of twenties) {
     r20.roster = s1.out.get(r20);
     const kids = tensOf(r20);
     if (!kids.length) continue;
-    const s2 = splitRoster(r20.roster.map(e => ({ ...e })), kids);
+    const s2 = splitRoster(bySignup(r20.roster.map(e => ({ ...e }))), kids);
     for (const k of kids) k.roster = s2.out.get(k);
     benched += s2.bench.length;
   }
@@ -1173,7 +1168,6 @@ async function splitFrom40(wid, r40) {
     + ` and ${twenties.flatMap(tensOf).map(r => `${r.name} (${r.roster.length})`).join(', ')}${benched ? ` – ${benched} did not fit` : ''}`);
 }
 
-// Raids i træets rækkefølge: 40-man, 20-man A/B, 10-man A/AA/B/BB (skabelonernes rækkefølge), ellers efter datofunction sortRaids(list) {  const order = S.settings.raids.map(t => t.id);  const rank = r => (order.indexOf(r.tpl) + 1) || 99;  return list.slice().sort((a, b) => b.size - a.size || rank(a) - rank(b) || a.date.localeCompare(b.date) || a.name.localeCompare(b.name));}
 // Raids i træets rækkefølge: 40-man, 20-man A/B, 10-man A/AA/B/BB (skabelonernes rækkefølge)
 function sortRaids(list) {
   const order = S.settings.raids.map(t => t.id);
@@ -1197,7 +1191,7 @@ function raidTree(wid, raids) {
       <span class="tree-arrow">↓</span>
       <button class="btn primary" data-act="splitFrom40" data-raid="${forties[0].id}" ${canSplit ? '' : 'disabled'}
         title="${canSplit ? 'Fill the 20-man and 10-man raids with the players from the 40-man roster' : 'Make the 40-man roster first (Auto-fill on the 40-man raid)'}">Split 40-man into 20s and 10s</button>
-      <span class="small muted">The 40-man roster is split into ${twenties.map(r => esc(r.name)).join(' and ') || 'the 20-mans'}, and each 20-man into its 10-mans – balanced on roles and buffs, using Teams and Prio.</span>
+      <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, and each 20-man fills its 10-mans the same way – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
     </div>` : '';
   const branches = twenties.map(r20 => {
     const kids = tensOf(r20.team);
