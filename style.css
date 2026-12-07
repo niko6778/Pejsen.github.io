@@ -393,3 +393,8 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 .chip.dragging { opacity: .4; }
 .group.drop-over, .bench.drop-over { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .discord-send .row { gap: 10px; flex-wrap: wrap; }
+.raid-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 14px; border-bottom: 1px solid var(--line); }
+.raid-tabs button { border: 1px solid var(--line); border-bottom: 0; background: var(--card); color: var(--muted); font: inherit; font-weight: 600; font-size: 13.5px; padding: 8px 14px; border-radius: 8px 8px 0 0; cursor: pointer; margin-bottom: -1px; }
+.raid-tabs button:hover { color: var(--text); }
+.raid-tabs button.active { background: var(--card-2); color: var(--text); border-color: var(--line-2); border-bottom: 1px solid var(--card-2); }
+.raid-tabs .mono { font-size: 11.5px; color: var(--muted); margin-left: 4px; }

@@ -1016,7 +1016,7 @@ function rosterText(wid, r) {
 }
 // Tilmeldte der ikke er sat i noget raid med samme lockout
 function benchList(wid, r) {
-  return r.signups.filter(su => su.st !== 'absence' && !r.roster.some(e => e.p === su.p) && !lockedElsewhere(wid, r, su.p));
+  return r.signups.filter(su => su.st !== 'absence' && !r.roster.some(e => e.p === su.p) && !lockedElsewhere(wid, r, su.p) && !(S.players[su.p] && S.players[su.p].active === false));
 }
 
 
@@ -1192,8 +1192,6 @@ function raidTree(wid, raids) {
   const twenties = take(raids.filter(r => r.size > 10 && r.size <= 20)
     .sort((a, b) => (t20.indexOf(a.team) + 1 || 99) - (t20.indexOf(b.team) + 1 || 99) || a.name.localeCompare(b.name)));
   const tens = raids.filter(r => r.size <= 10);
-  const tensOf = team => take(tens.filter(r => !used.has(r) && r.team && teamParent(r.team) === team)
-    .sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team)));
   const canSplit = forties.length && forties[0].roster.length && twenties.length;
   const clearable = clearableRaids(raids).length > 0;
   const splitBar = forties.length ? `<div class="tree-split">
@@ -1203,20 +1201,27 @@ function raidTree(wid, raids) {
       <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, and each 20-man fills its 10-mans the same way – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
       <button class="btn danger" data-act="clearAllRosters" ${clearable ? '' : 'disabled'} title="${clearable ? 'Empty the rosters of all raids in this week that have not been played yet' : 'All raids in this week are over (or have no players)'}">Clear all rosters</button>
     </div>` : '';
-  const branches = twenties.map(r20 => {
-    const kids = tensOf(r20.team);
+  // Under-faner: 40-man | 20-man A (med 10-man A og AA) | 20-man B (med 10-man B og BB) | øvrige raids
+  const branch = r20 => {
+    const kids = kidsOf(r20);
     return `<div class="tree-branch">
       ${raidCard(wid, r20)}
       ${kids.length ? `<div class="tree-kids">${kids.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
     </div>`;
-  }).join('');
+  };
+  const kidsOf = r20 => tens.filter(r => r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
+  for (const r20 of twenties) kidsOf(r20).forEach(r => used.add(r));
   const rest = raids.filter(r => !used.has(r));
-  return `<div class="raid-tree">
-    ${forties.map(r => raidCard(wid, r)).join('')}
-    ${splitBar}
-    ${branches}
-    ${rest.length ? `<div class="tree-kids">${rest.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
-  </div>`;
+  const tabs = [];
+  if (forties.length) tabs.push({ id: 'forty', list: forties, html: () => forties.map(r => raidCard(wid, r)).join('') + splitBar });
+  for (const r20 of twenties) tabs.push({ id: 't20:' + r20.id, list: [r20, ...kidsOf(r20)], html: () => branch(r20) });
+  if (rest.length) tabs.push({ id: 'rest', list: rest, html: () => `<div class="tree-kids">${rest.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` });
+  if (!tabs.length) return '';
+  const cur = tabs.find(t => t.id === UI.raidTab) || tabs[0];
+  const label = t => t.id === 'rest' ? 'Other raids' : t.list.map(r => esc(r.name)).join(' · ');
+  const fill = t => { const n = t.list.reduce((s, r) => s + r.roster.length, 0), m = t.list.reduce((s, r) => s + r.size, 0); return `<span class="mono">${n}/${m}</span>`; };
+  return `<nav class="raid-tabs">${tabs.map(t => `<button class="${t === cur ? 'active' : ''}" data-act="raidTab" data-id="${esc(t.id)}">${label(t)} ${fill(t)}</button>`).join('')}</nav>
+  <div class="raid-tree">${cur.html()}</div>`;
 }
 
 // "Plan the week": vælg hvilke raids der køres på hvilken dag (fx 10-man torsdag og 20-man mandag, eller omvendt)
@@ -1242,6 +1247,13 @@ function planSection(wid, w) {
   </section>`;
 }
 
+// Spillere der står i flere raids med samme lockout samme uge
+function lockoutClashes(w) {
+  const seen = {}, out = [];
+  for (const r of sortRaids(w.raids)) for (const e of r.roster) (seen[r.lockout + '|' + e.p] = seen[r.lockout + '|' + e.p] || []).push(r.name);
+  for (const [k, raids] of Object.entries(seen)) if (raids.length > 1) out.push({ p: k.split('|').slice(1).join('|'), raids });
+  return out;
+}
 // "This week": tjekliste og officer-noter
 function weekChecklist(wid, w) {
   const raids = sortRaids(w.raids);
@@ -1249,11 +1261,13 @@ function weekChecklist(wid, w) {
   const items = []; // [status, tekst, handling]  status: ok | todo | warn
   for (const d of w.days) items.push([d.signups.length ? 'ok' : 'todo', `${dayName(d.date)}: ${d.signups.length ? 'signups' : 'import signups'}`]);
   for (const r of raids) items.push([r.roster.length >= r.size ? 'ok' : 'warn', `${r.name}${r.roster.length >= r.size ? '' : ': ' + r.roster.length + '/' + r.size}`]);
+  // Samme spiller i to raids med samme lockout (fx 20-man A og 20-man B) – må ikke ske
+  for (const c of lockoutClashes(w)) items.push(['bad', `${pName(c.p)} is in ${c.raids.join(' and ')}`]);
   items.push([w.posted ? 'ok' : 'todo', w.posted ? 'Posted on Discord' : 'Post on Discord', 'togglePosted']);
   for (const r of raids) items.push([r.done ? 'ok' : 'warn', `${r.name}: attendance`]);
   items.push([w.final ? 'ok' : 'warn', w.final ? 'Final' : 'Mark final', 'toggleFinal']);
   const done = items.filter(i => i[0] === 'ok').length;
-  const sym = { ok: '✓', todo: '○', warn: '!' };
+  const sym = { ok: '✓', todo: '○', warn: '!', bad: '✗' };
   return `
     <div class="week-status">
       <div class="row" style="margin-bottom:8px"><div class="label" style="margin:0">This week</div><span class="spacer"></span>
@@ -1430,7 +1444,7 @@ function raidCard(wid, r, extra = '') {
   // Tilmeldte der ikke er sat ind (bænk)
   const inRoster = new Set(r.roster.map(e => e.p));
   const benchRows = STATUS_ORDER.map(st => {
-    const list = r.signups.filter(su => su.st === st && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p)) // brugt i et andet raid med samme lockout: vises ikke
+    const list = r.signups.filter(su => su.st === st && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p) && !(S.players[su.p] && S.players[su.p].active === false)) // brugt i et andet raid med samme lockout, eller inaktiv: vises ikke
       .sort((a, b) => (a.t || 0) - (b.t || 0));
     if (!list.length) return '';
     return `<div class="label" style="margin-top:4px">${esc(STATUS[st].label)} (${list.length})</div><div class="status-row">${list.map(su => {
@@ -1445,10 +1459,10 @@ function raidCard(wid, r, extra = '') {
       return chip(su.p, o0.c, o0.s, `<span class="name">${esc(pName(su.p))}</span>${tags}${btns}`, other ? 'blocked' : '', `draggable="true" data-drag-raid="${r.id}" data-drag-p="${esc(su.p)}"`);
     }).join('')}</div>`;
   }).join('');
-  const benchCount = r.signups.filter(su => su.st !== 'absence' && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p)).length;
+  const benchCount = r.signups.filter(su => su.st !== 'absence' && !inRoster.has(su.p) && !lockedElsewhere(wid, r, su.p) && !(S.players[su.p] && S.players[su.p].active === false)).length;
 
   const notSigned = Object.values(S.players)
-    .filter(p => p.active !== false && !inRoster.has(p.id) && !signupOf(r, p.id))
+    .filter(p => p.active !== false && !inRoster.has(p.id) && !signupOf(r, p.id) && !lockedElsewhere(wid, r, p.id))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   // Nødvendige buffs: ✓ / ✗ (rød). "Nice to have": ✓ / ○ (grå) og tæller ikke med i x/y buffs.
@@ -2023,6 +2037,7 @@ const ACT = {
       toast(`Could not post on Discord: ${e.message}`);
     }
   },
+  raidTab(d) { UI.raidTab = d.id; render(); },
   togglePosted() {
     const w = WK()[UI.wid];
     w.posted = !w.posted;
@@ -2080,7 +2095,9 @@ const ACT = {
     commit(`Auto-fill on ${r.name}: ${r.roster.length - before} players added`);
   },
   assign(d) {
-    const { r } = raidOf(d);
+    const { wid, r } = raidOf(d);
+    const busy = lockedElsewhere(wid, r, d.p);
+    if (busy) return toast(`${pName(d.p)} is already in ${busy} – one raid per lockout each week`);
     const o = optsFor(r, d.p)[+d.k];
     if (!o || r.roster.some(e => e.p === d.p)) return;
     r.roster.push({ p: d.p, c: o.c, s: o.s });
@@ -2307,10 +2324,12 @@ const CHG = {
     commit(`${pName(e.p)} switched to ${o.s} in ${r.name}`);
   },
   addPlayer(d, el) {
-    const { r } = raidOf(d);
+    const { wid, r } = raidOf(d);
     const p = S.players[el.value];
     if (!p) return;
     if (!p.cls || !p.spec) { toast(`Give ${p.name} a class and spec on the Players tab first`); el.value = ''; return; }
+    const busy = lockedElsewhere(wid, r, p.id);
+    if (busy) { toast(`${p.name} is already in ${busy} – one raid per lockout each week`); el.value = ''; return; }
     r.roster.push({ p: p.id, c: p.cls, s: p.spec });
     commit(`${p.name} added to ${r.name} (manually)`);
   },
@@ -2331,6 +2350,16 @@ const CHG = {
     p[d.f] = v;
     if (d.f === 'cls') { p.spec = CLASSES[v] ? Object.keys(CLASSES[v])[0] : ''; p.offspecs = []; }
     if (d.f === 'spec') p.offspecs = (p.offspecs || []).filter(s => s !== v);
+    // Inaktiv: træk spilleren ud af alle rosters i raids, der ikke er spillet endnu (dato i dag eller senere, ikke done)
+    let pulled = [];
+    if (d.f === 'active' && !v) {
+      for (const box of [S.weeks, S.forty.weeks]) for (const w of Object.values(box)) for (const r of w.raids || []) {
+        if (r.done || r.date < today()) continue;
+        const n = r.roster.length;
+        r.roster = r.roster.filter(e => e.p !== d.p);
+        if (r.roster.length < n) pulled.push(r.name);
+      }
+    }
     const msg = {
       name: `Renamed the player ${old} to ${v}`,
       cls: `${who}: class ${old || '–'} → ${v || '–'}${p.spec ? ` (spec ${p.spec})` : ''}`,
@@ -2338,7 +2367,7 @@ const CHG = {
       prio: `${who}: prio ${v ? 'on' : 'off'}`,
       team20: `${who}: 20-man team ${old || 'none'} → ${v || 'none'}`,
       team10: `${who}: 10-man team ${old || 'none'} → ${v || 'none'}`,
-      active: `${who}: marked ${v ? 'active' : 'inactive'}`,
+      active: `${who}: marked ${v ? 'active' : 'inactive'}${pulled.length ? ' and removed from ' + pulled.join(', ') : ''}`,
       note: `${who}: note "${old || ''}" → "${v}"`,
     }[d.f] || `${who}: ${d.f} changed`;
     commit(msg);
