@@ -1407,7 +1407,11 @@ function summaryCard(r) {
 }
 
 function chip(pid, c, s, inner, extraCls = "", attrs = "") {
-  return `<div class="chip ${extraCls}" ${attrs} style="--cls:${clsColor(c)}" title="${esc(c ? c + " – " + s : "")}"><span class="cls-icon">${esc((c || "?").charAt(0))}</span>${inner}</div>`;
+  // Hover: klasse/spec og den note, officererne har skrevet på spilleren (Players-fanen)
+  const note = ((S.players[pid] && S.players[pid].note) || "").trim();
+  const title = (c ? c + " – " + s : "") + (note ? (c ? "\n" : "") + "📝 " + note : "");
+  if (note) inner = inner.replace("</span>", "</span><span class=\"note-ico\">📝</span>"); // efter navnet
+  return `<div class="chip ${extraCls}" ${attrs} style="--cls:${clsColor(c)}" title="${esc(title)}"><span class="cls-icon">${esc((c || "?").charAt(0))}</span>${inner}</div>`;
 }
 
 function raidCard(wid, r, extra = '') {
