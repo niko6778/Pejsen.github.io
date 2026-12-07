@@ -18,7 +18,107 @@
 //   3. Copy the Worker address (https://….workers.dev) into Settings → Raid-Helper → Event list address
 //      and into Settings → Warcraft Logs → #logs address.
 //
+// 3) Every Thursday and Monday at 22:20 (Danish time) it creates next week's Raid-Helper signup
+//    for that day: Thursday's in #raid-torsdag, Monday's in #raid-mandag. It copies title,
+//    description, template, leader and time from the latest event on that weekday, and skips
+//    the day if a signup for it already exists.
+//    Setup: Worker → Settings → Triggers → Cron Triggers → Add →  20 20,21 * * MON,THU
+//    (Cloudflare runs in UTC; the Worker itself checks that it is 22:20 in Denmark.)
+//    Optional variables: TORSDAG_CHANNEL_ID / MANDAG_CHANNEL_ID (otherwise the channels are
+//    found by name with the Discord bot), LEADER_ID (used if no earlier event exists).
+//    Test without creating anything: open  https://…workers.dev/signup?day=thu  (or day=mon).
+//
 // The keys never reach the browser and are not in this repository.
+
+const TZ = 'Europe/Copenhagen';
+const RAIDS = [
+  { day: 'Thu', key: 'thu', channelName: 'raid-torsdag', env: 'TORSDAG_CHANNEL_ID', title: 'Torsdag raid', time: '19:45' },
+  { day: 'Mon', key: 'mon', channelName: 'raid-mandag', env: 'MANDAG_CHANNEL_ID', title: 'Mandag Raid', time: '19:45' },
+];
+const RH_API = 'https://raid-helper.xyz/api/v4';
+
+// Dansk tid som dele: weekday (Mon…), day, month, year, hour, minute
+function dk(ms) {
+  const p = {};
+  const f = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  for (const x of f.formatToParts(new Date(ms))) p[x.type] = x.value;
+  p.date = `${p.day}-${p.month}-${p.year}`; // Raid-Helpers format på serveren (DD-MM-YYYY)
+  return p;
+}
+
+const clean = v => String(v || '').trim().replace(/^["']|["']$/g, '');
+
+async function findChannel(env, raid) {
+  if (/^\d{15,21}$/.test(clean(env[raid.env]))) return clean(env[raid.env]);
+  if (!env.DISCORD_BOT) throw new Error(`${raid.env} is missing, and there is no DISCORD_BOT to look up #${raid.channelName}`);
+  const token = clean(env.DISCORD_BOT).replace(/^Bot\s+/i, '');
+  const res = await fetch(`https://discord.com/api/v10/guilds/${clean(env.SERVER_ID)}/channels`, { headers: { Authorization: 'Bot ' + token } });
+  const list = await res.json().catch(() => null);
+  if (!res.ok || !Array.isArray(list)) throw new Error(`Discord could not list the server's channels (HTTP ${res.status}). Set ${raid.env} in the Worker instead.`);
+  // Kanalnavne kan have emojis eller tegn foran (f.eks. "📅┃raid-torsdag"), så sammenlign kun bogstaverne
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-zæøå0-9]/g, '');
+  const texts = list.filter(c => c.type === 0 || c.type === 5);
+  const ch = texts.find(c => norm(c.name) === norm(raid.channelName)) || texts.find(c => norm(c.name).includes(norm(raid.channelName)));
+  if (!ch) throw new Error(`No channel called #${raid.channelName} that the bot can see (it sees ${texts.length} text channels). Give the bot View Channel on #${raid.channelName}, or set ${raid.env} in the Worker.`);
+  return ch.id;
+}
+
+// Laver (eller viser, når dry=true) næste uges signup for raid
+async function createSignup(env, raid, dry, nowMs = Date.now()) {
+  if (!env.SERVER_ID || !env.RH_KEY) throw new Error('SERVER_ID or RH_KEY is missing in the Worker settings');
+  const server = clean(env.SERVER_ID), key = clean(env.RH_KEY);
+  const channel = await findChannel(env, raid);
+
+  // Næste gang ugedagen kommer (i dag tæller ikke – i dag er raidet jo lige kørt)
+  let target = null;
+  for (let i = 1; i <= 7; i++) {
+    const d = dk(nowMs + i * 86400000);
+    if (d.weekday === raid.day) { target = d; break; }
+  }
+
+  const listRes = await fetch(`${RH_API}/servers/${server}/events`, { headers: { Authorization: key } });
+  const listData = await listRes.json().catch(() => ({}));
+  if (!listRes.ok) throw new Error(listData.reason || `Raid-Helper HTTP ${listRes.status}`);
+  const events = (listData.postedEvents || []).map(e => ({ ...e, local: dk(e.startTime * 1000) }));
+
+  const exists = events.find(e => e.local.date === target.date && (e.channelId === channel || (e.title || '').toLowerCase() === raid.title.toLowerCase()));
+  if (exists) return { skipped: true, reason: `A signup for ${target.date} already exists: "${exists.title}"`, eventId: String(exists.id) };
+
+  // Kopiér det seneste event på samme ugedag
+  let src = null, full = null;
+  for (const e of events.filter(e => e.local.weekday === raid.day).sort((a, b) => b.startTime - a.startTime)) {
+    const r = await fetch(`${RH_API}/events/${e.id}`);
+    full = r.ok ? await r.json().catch(() => null) : null;
+    if (full && full.leaderId) { src = e; break; }
+    full = null;
+  }
+  const leaderId = (full && full.leaderId) || clean(env.LEADER_ID);
+  if (!leaderId) throw new Error('No earlier event to copy the leader from; set LEADER_ID (your Discord user ID) in the Worker');
+  const body = {
+    leaderId,
+    templateId: (full && full.templateId) || 'wowforever',
+    date: target.date,
+    time: (full && full.time) || raid.time,
+    title: (full && full.title) || raid.title,
+    description: (full && full.description) || '',
+  };
+  if (full && full.advancedSettings) body.advancedSettings = full.advancedSettings;
+  if (dry) return { dryRun: true, channel, copiedFrom: src ? `${src.title} (${src.local.date})` : null, body: { ...body, advancedSettings: body.advancedSettings ? '(copied)' : undefined } };
+
+  const post = b => fetch(`${RH_API}/servers/${server}/channels/${channel}/event`, {
+    method: 'POST',
+    headers: { Authorization: key, 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(b),
+  });
+  let res = await post(body);
+  if (!res.ok && body.advancedSettings) { // hvis de kopierede indstillinger afvises, så prøv uden
+    const { advancedSettings, ...rest } = body;
+    res = await post(rest);
+  }
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.reason || out.error || `Raid-Helper HTTP ${res.status}`);
+  return { created: true, date: target.date, eventId: out.event && String(out.event.id) };
+}
 
 const ALLOWED_ORIGINS = ['https://niko6778.github.io', 'http://localhost:8765'];
 const WCL_LINK = /https?:\/\/(?:[a-z]+\.)?warcraftlogs\.com\/reports\/[A-Za-z0-9]{14,20}/gi;
@@ -71,6 +171,14 @@ export default {
       return json({ links });
     }
 
+    // ----- Test of the weekly signup: shows what would be created, creates nothing -----
+    if (url.pathname.replace(/\/+$/, '').endsWith('/signup')) {
+      const raid = RAIDS.find(r => r.key === url.searchParams.get('day'));
+      if (!raid) return json({ error: 'Use ?day=thu or ?day=mon' }, 400);
+      try { return json(await createSignup(env, raid, true)); }
+      catch (e) { return json({ error: e.message }, 500); }
+    }
+
     // ----- Raid-Helper event list -----
     if (!env.SERVER_ID || !env.RH_KEY) return json({ error: 'SERVER_ID or RH_KEY is missing in the Worker settings' }, 500);
     const headers = { Authorization: env.RH_KEY };
@@ -89,5 +197,17 @@ export default {
       channelId: e.channelId,
     }));
     return json({ events });
+  },
+
+  // Cron: 20 20,21 * * MON,THU (UTC) – kører kun når klokken er 22:20 i Danmark
+  async scheduled(event, env, ctx) {
+    const at = event.scheduledTime || Date.now();
+    const now = dk(at);
+    if (now.hour !== '22') return;
+    const raid = RAIDS.find(r => r.day === now.weekday);
+    if (!raid) return;
+    ctx.waitUntil(createSignup(env, raid, false, at)
+      .then(r => console.log('signup', raid.key, JSON.stringify(r)))
+      .catch(e => console.log('signup failed', raid.key, e.message)));
   },
 };
