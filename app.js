@@ -184,11 +184,17 @@ const CLAUDE_TODOS = [
   'After the first raid on 10 Dec: paste the Warcraft Logs link under each raid (Fetch log) and check Points and Avg parse in Attendance',
   'Ask the other raid leaders to sign in once and check they can edit (Settings → Access)',
 ];
+// Runde 2 (7. dec.): Discord-opslag i #roster og automatiske logs
+const CLAUDE_TODOS_2 = [
+  'Discord: create a webhook on #roster (Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL) and paste it in Settings → Discord',
+  'Warcraft Logs: paste Topform\'s guild page from warcraftlogs.com in Settings → Warcraft Logs (logs must be uploaded with the guild Topform chosen)',
+  '#logs: create a Discord bot (discord.com/developers → New Application → Bot), turn on Message Content Intent, invite it to the server with View Channel + Read Message History on #logs, and add DISCORD_BOT and LOGS_CHANNEL_ID to the Cloudflare Worker – then paste the Worker address in Settings → Warcraft Logs → #logs address',
+  'Leave Settings → Raid-Helper → Signup channel empty: signups are in both #raid-torsdag and #raid-mandag',
+];
 function seedTodos(st) {
-  if (st.todoSeed >= 1) return;
   const at = Date.now();
-  for (const text of CLAUDE_TODOS) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false });
-  st.todoSeed = 1;
+  if (st.todoSeed < 1) { for (const text of CLAUDE_TODOS) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 1; }
+  if (st.todoSeed < 2) { for (const text of CLAUDE_TODOS_2) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 2; }
 }
 
 function normalize(s) {
@@ -650,6 +656,8 @@ async function fetchEvent(input) {
 // header, og det tillader Raid-Helper ikke fra en browser – derfor går listen gennem en lille
 // Cloudflare Worker (tools/raidhelper-worker.js), som har nøglen. Workerens adresse står i Settings.
 const RH = { busy: {}, last: {}, err: {} };
+const LOGF = { busy: {}, last: {}, msg: {}, seen: new Set() }; // automatisk log-søgning (se "Find logs automatisk")
+const LOGF_EVERY = 15 * 60 * 1000;
 const RH_EVERY = 10 * 60 * 1000;
 function parseChannelLink(s) {
   const m = String(s || '').match(/channels\/(\d{15,21})\/(\d{15,21})/);
@@ -676,10 +684,13 @@ async function listWeekEvents(wid) {
     u.searchParams.set('end', start + 7 * 86400 - 1);
     const ch = parseChannelLink(S.settings.rhChannel);
     if (ch) u.searchParams.set('channel', ch.channel);
-    const res = await fetch(u);
-    if (!res.ok) throw new Error(`the Raid-Helper event list answered HTTP ${res.status}`);
-    const j = await res.json();
-    for (const e of j.events || j.postedEvents || []) if (e.id) ids.add(String(e.id));
+    // Fejler listen (fx mangler SERVER_ID/RH_KEY i Worker'en), opdateres de importerede events alligevel
+    try {
+      const res = await fetch(u);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      for (const e of j.events || j.postedEvents || []) if (e.id) ids.add(String(e.id));
+    } catch (e) { RH.err[wid] = `event list: ${e.message}`; }
   }
   return [...ids];
 }
@@ -1088,6 +1099,7 @@ function viewWeek() {
     + availabilitySection(wid, w)
     + (forty ? '' : planSection(wid, w))
     + (forty ? raids.map(r => raidCard(wid, r)).join('') : raidTree(wid, raids))
+    + logsSection(wid, w)
     + discordSection(wid, w)
     + `<div class="row" style="justify-content:flex-end">${forty
       ? `<button class="btn" data-act="addFortyRaid">＋ Add 40-man raid</button>`
@@ -1739,6 +1751,7 @@ function viewSettings() {
   </div>
 
   ${raidHelperCard()}
+  ${logsCard()}
   ${discordCard()}
   ${accessCard()}
 
@@ -2021,7 +2034,10 @@ const ACT = {
     const w = WK()[UI.wid];
     const hook = S.settings.discordHook;
     const image = d.mode === 'image';
-    if (!hook) return toast('Add the Discord webhook first: Settings → Discord');
+    if (!hook) {
+      if (await ask('Discord is not connected yet. The page needs a webhook for the #roster channel: in Discord, right-click #roster → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL. Then paste it in Settings → Discord. Open Settings now?', 'Open Settings', false)) ACT.goDiscordSettings();
+      return;
+    }
     if (!w || !setupRows(w).length) return toast('No rosters to post yet');
     const raids = setupRows(w).flat();
     const tagged = new Set(raids.flatMap(r => r.roster.map(e => e.p)).filter(isDiscordId)).size;
@@ -2045,6 +2061,11 @@ const ACT = {
     }
   },
   raidTab(d) { UI.raidTab = d.id; render(); },
+  goDiscordSettings() {
+    UI.tab = 'settings'; history.replaceState(null, '', '#settings'); render();
+    const el = document.querySelector('[data-chg="discordHook"]');
+    if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
+  },
   togglePosted() {
     const w = WK()[UI.wid];
     w.posted = !w.posted;
@@ -2382,13 +2403,13 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', rhChannel: 'Raid-Helper channel', rhProxy: 'Raid-Helper event list address', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', rhChannel: 'Raid-Helper channel', rhProxy: 'Raid-Helper event list address', wclGuild: 'Warcraft Logs guild page', logsProxy: '#logs address', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
   discordHook(d, el) {
     const v = el.value.trim();
-    if (v && !HOOK_RE.test(v)) { el.value = S.settings.discordHook || ''; return toast('That is not a Discord webhook address – it starts with https://discord.com/api/webhooks/'); }
+    if (v && !HOOK_RE.test(v)) { el.value = S.settings.discordHook || ''; return toast('That is not a webhook address. Copy it with Copy Webhook URL in Discord – it starts with https://discord.com/api/webhooks/'); }
     if (v === (S.settings.discordHook || '')) return;
     S.settings.discordHook = v;
     commit(`Settings: Discord webhook ${v ? 'saved' : 'removed'}`); // adressen skrives aldrig i loggen
@@ -2484,7 +2505,7 @@ const CHG = {
 
 // Ét fælles sted der lytter efter klik og ændringer (data-act / data-chg i HTML'en)
 // ---------- Discord-opslag: billede af ugens setups + tags ----------
-// Opslaget sendes gennem en Discord-webhook til signup-kanalen (Kanal-indstillinger → Integrations → Webhooks).
+// Opslaget sendes gennem en Discord-webhook til #roster-kanalen (signups ligger i #raid-torsdag og #raid-mandag) (Kanal-indstillinger → Integrations → Webhooks).
 // Webhook-adressen gemmes i den fælles database, som kun officerer kan læse – aldrig i koden.
 const HOOK_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
 const isDiscordId = pid => /^\d{17,20}$/.test(pid);
@@ -2505,11 +2526,11 @@ function setupRows(w) {
 function discordSection(wid, w) {
   const has = setupRows(w).length;
   const hook = !!S.settings.discordHook;
-  const off = has && hook ? '' : 'disabled';
+  const off = has ? '' : 'disabled'; // uden webhook er knapperne aktive, men et klik forklarer hvad der mangler
   return `<section class="card discord-send">
     <div class="row">
       <h3 style="margin:0">Discord</h3>
-      <span class="small muted">${!hook ? 'Add the channel webhook in <b>Settings → Discord</b> first.' : !has ? 'Make the rosters first.' : 'Posts in your signup channel.'}${w.posted ? ' · <b>announcement sent</b>' : ''}</span>
+      <span class="small muted">${!hook ? '<b class="warn-text">Not connected yet:</b> add the channel webhook in <button class="linklike" data-act="goDiscordSettings">Settings → Discord</button>.' : !has ? 'Make the rosters first.' : 'Posts in the channel of the webhook (#roster).'}${w.posted ? ' · <b>announcement sent</b>' : ''}</span>
       <span class="spacer"></span>
       <button class="btn" data-act="postDiscord" data-mode="text" ${off} title="Post a message that tags every player in the rosters, raid by raid">📣 Send announcement to raiders</button>
       <button class="btn" data-act="previewSetups" ${has ? '' : 'disabled'} title="Open the image here, without posting it">🖼 Preview</button>
@@ -2923,7 +2944,7 @@ function raidHelperCard() {
     <h3 style="margin-bottom:6px">Raid-Helper</h3>
     <p class="small muted" style="margin:0 0 10px">Signups for the shown week are fetched automatically (every 10 minutes while the page is open, or with <b>⟳ Sync Raid-Helper</b>). Events that are already imported always update. To find <i>new</i> events by themselves, the page needs the event list address below. Every raid is saved in the shared database, also old weeks, so Attendance and parses keep their history.</p>
     <div class="kv">
-      <label>Signup channel</label><span><input type="text" value="${esc(st.rhChannel || '')}" data-chg="setting" data-f="rhChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">${ch ? 'only events from this channel' : 'Discord link to the channel with the signups (right-click the channel → Copy Link)'}</span></span>
+      <label>Signup channel</label><span><input type="text" value="${esc(st.rhChannel || '')}" data-chg="setting" data-f="rhChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">${ch ? 'only events from this channel' : 'Leave empty to use every channel – needed when signups are in more than one channel, like #raid-torsdag and #raid-mandag. Or paste one channel link (right-click the channel → Copy Link).'}</span></span>
       <label>Event list address</label><span><input type="text" value="${esc(st.rhProxy || '')}" data-chg="setting" data-f="rhProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px"> <span class="small muted">the Cloudflare Worker that holds the Raid-Helper API key</span></span>
     </div>
   </div>`;
@@ -2933,7 +2954,7 @@ function discordCard() {
   return `<div class="card">
     <h3 style="margin-bottom:6px">Discord</h3>
     <p class="small muted" style="margin:0 0 10px">At the bottom of the Raids page: <b>📣 Send announcement to raiders</b> tags the players in the rosters, raid by raid, and <b>📸 Post screenshot of setups</b> posts the image of the setups.
-      It needs a webhook for the channel: in Discord, right-click the channel → <b>Edit Channel → Integrations → Webhooks → New Webhook</b> → <b>Copy Webhook URL</b>, and paste it here.
+      It needs a webhook for the channel to post in, <b>#roster</b>: in Discord, right-click <b>#roster</b> → <b>Edit Channel → Integrations → Webhooks → New Webhook</b> → <b>Copy Webhook URL</b>, and paste it here.
       It is saved in the shared database that only officers can read. Anyone with the address can post in the channel, so do not share it.</p>
     <div class="kv">
       <label>Channel webhook</label><span><input type="password" autocomplete="off" value="${esc(hook)}" data-chg="discordHook" placeholder="https://discord.com/api/webhooks/…" style="min-width:320px">
@@ -3113,9 +3134,148 @@ ACT.refreshLog = d => ACT.fetchLog(d);
 ACT.removeLog = async d => {
   const { r } = raidOf(d);
   if (!await ask(`Remove the Warcraft Logs report from ${r.name} (${fmtDay(r.date)})? Its points and parses are no longer counted.`, 'Remove')) return;
+  (r.logSkip = r.logSkip || []).push(r.log.code); // auto-find sætter den ikke ind igen
   delete r.log;
   commit(`${r.name} (${fmtDay(r.date)}): removed the Warcraft Logs report`);
 };
+
+// ---------- Find logs automatisk ----------
+// To kilder: 1) guildens reports på Warcraft Logs (Settings → Warcraft Logs → guild page)
+//            2) links i Discord-kanalen #logs (via Cloudflare Worker'en med en Discord-bot)
+// Hver log sættes på raidet samme dag, hvis spillere i loggen passer bedst med (helst størrelsen af) raidets roster.
+function parseGuildLink(text) {
+  const s = String(text || '').trim();
+  const host = (s.match(/((?:[a-z]+\.)?warcraftlogs\.com)/i) || [])[1];
+  if (!host) return null;
+  const h = host.toLowerCase().split('.').length > 2 ? host.toLowerCase() : 'www.' + host.toLowerCase();
+  let m = s.match(/\/guild\/id\/(\d+)/i);
+  if (m) return { host: h, id: +m[1] };
+  m = s.match(/\/guild\/([a-z]{2,3})\/([^/?#]+)\/([^/?#]+)/i);
+  if (m) return { host: h, region: m[1].toLowerCase(), server: decodeURIComponent(m[2]), name: decodeURIComponent(m[3]) };
+  return null;
+}
+// Kandidat-reports for en uge: [{ host, code, from }]
+async function logCandidates(wid) {
+  const out = [], errs = [];
+  const start = parseIso(wid).getTime(), end = parseIso(addDays(wid, 7)).getTime();
+  const G = parseGuildLink(S.settings.wclGuild);
+  if (G) {
+    try {
+      const args = G.id ? 'guildID:$id' : 'guildName:$name, guildServerSlug:$server, guildServerRegion:$region';
+      const vars = G.id ? { id: G.id } : { name: G.name, server: G.server, region: G.region };
+      const decl = G.id ? '$id:Int' : '$name:String,$server:String,$region:String';
+      const d = await wclQuery(G.host, `query(${decl},$s:Float,$e:Float){ reportData { reports(${args}, startTime:$s, endTime:$e, limit:50) { data { code } } } }`,
+        { ...vars, s: start, e: end });
+      for (const r of (d.reportData.reports.data || [])) out.push({ host: G.host, code: r.code, from: 'Warcraft Logs guild' });
+    } catch (e) { errs.push('Warcraft Logs guild: ' + e.message); }
+  }
+  const proxy = (S.settings.logsProxy || '').trim();
+  if (proxy) {
+    try {
+      const u = new URL(proxy); u.pathname = u.pathname.replace(/\/?$/, '/logs').replace('//logs', '/logs');
+      u.searchParams.set('after', String(start)); u.searchParams.set('before', String(end));
+      const res = await fetch(u);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || 'HTTP ' + res.status);
+      for (const l of j.links || []) { const L = parseWclLink(l.url); if (L) out.push({ ...L, from: '#logs' }); }
+    } catch (e) { errs.push('#logs: ' + e.message); }
+  }
+  const uniq = [...new Map(out.map(x => [x.code, x])).values()];
+  return { list: uniq, errs };
+}
+// Hvilket raid passer en log til? Samme dag, og flest fælles spillere i forhold til den største af log og roster
+function matchLogToRaid(w, date, names) {
+  const set = new Set(names.map(n => n.toLowerCase()));
+  let best = null, bestScore = 0;
+  for (const r of w.raids) {
+    if (r.date !== date || r.log) continue;
+    const roster = r.roster.map(e => pName(e.p).toLowerCase());
+    const logN = r.roster.map(e => S.players[e.p] && S.players[e.p].logName).filter(Boolean).map(s => s.toLowerCase());
+    const common = roster.filter((n, i) => set.has(n) || (logN[i] && set.has(logN[i]))).length;
+    const score = common / Math.max(set.size, roster.length || 1);
+    if (score > bestScore) { bestScore = score; best = r; }
+  }
+  return bestScore >= 0.4 ? best : null;
+}
+async function findLogsWeek(wid, manual) {
+  const w = S.weeks[wid];
+  if (!w || LOGF.busy[wid]) return;
+  if (!WCLR.id) { if (manual) toast('Needs the Warcraft Logs API key from the Log Analysis page'); return; }
+  LOGF.busy[wid] = true; if (manual) render();
+  const added = [], errs = [];
+  try {
+    const { list, errs: e1 } = await logCandidates(wid);
+    errs.push(...e1);
+    const used = new Set(w.raids.flatMap(r => [r.log && r.log.code, ...(r.logSkip || [])]).filter(Boolean));
+    for (const c of list) {
+      if (used.has(c.code) || LOGF.seen.has(c.code)) continue;
+      try {
+        const d = await wclQuery(c.host, `query($code:String){ reportData { report(code:$code) { startTime masterData { actors(type: "Player") { name } } } } }`, { code: c.code });
+        const rep = d.reportData && d.reportData.report;
+        if (!rep) { LOGF.seen.add(c.code); continue; }
+        const date = isoDate(new Date(rep.startTime));
+        const r = matchLogToRaid(w, date, rep.masterData.actors.map(a => a.name));
+        if (!r) { LOGF.seen.add(c.code); continue; } // ingen raid passer (fx en anden gruppe eller dag)
+        r.log = await fetchRaidLog(`https://${c.host}/reports/${c.code}`);
+        used.add(c.code);
+        added.push(`${r.name} (${r.log.kills.length} boss${r.log.kills.length === 1 ? '' : 'es'}, from ${c.from})`);
+      } catch (e) { errs.push(`${c.code}: ${e.message}`); }
+    }
+    LOGF.msg[wid] = errs.length ? errs[0] : '';
+  } finally {
+    LOGF.busy[wid] = false; LOGF.last[wid] = Date.now();
+  }
+  if (added.length) commit(`${weekLabel(wid)}: Warcraft Logs found automatically – ${added.join(', ')}`);
+  else { render(); if (manual) toast(errs.length ? errs[0] : 'No new logs found for this week'); }
+}
+function maybeFindLogs() {
+  if (UI.tab !== 'week' || document.hidden || !WCLR.id) return;
+  if (!(S.settings.wclGuild || '').trim() && !(S.settings.logsProxy || '').trim()) return;
+  let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { cloudOk = false; }
+  const wid = UI.weekId, w = S.weeks[wid];
+  if (!cloudOk || !w || LOGF.busy[wid] || wid > today()) return;          // ugen er ikke begyndt
+  if (!w.raids.some(r => !r.log && r.roster.length && r.date <= today())) return; // intet mangler en log
+  if (Date.now() - (LOGF.last[wid] || 0) < LOGF_EVERY) return;
+  findLogsWeek(wid, false);
+}
+setInterval(maybeFindLogs, 60000);
+// Nederst på ugen: status for automatisk log-søgning
+function logsSection(wid, w) {
+  const src = [(S.settings.wclGuild || '').trim() && 'Warcraft Logs guild', (S.settings.logsProxy || '').trim() && '#logs in Discord'].filter(Boolean);
+  const withLog = w.raids.filter(r => r.log).length;
+  const t = LOGF.last[wid];
+  const status = LOGF.busy[wid] ? 'Looking for logs…'
+    : !src.length ? 'Not set up: add the guild page or the #logs address in <button class="linklike" data-act="goLogsSettings">Settings → Warcraft Logs</button>.'
+    : `Looks in ${src.join(' and ')} every 15 minutes while the page is open${t ? ` · last check ${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}`;
+  return `<section class="card discord-send">
+    <div class="row">
+      <h3 style="margin:0">Warcraft Logs</h3>
+      <span class="small muted">${withLog}/${w.raids.length} raids have a log · ${status}${LOGF.msg[wid] ? ` · <span style="color:var(--warn)">${esc(LOGF.msg[wid])}</span>` : ''}</span>
+      <span class="spacer"></span>
+      <button class="btn" data-act="findLogs" ${src.length && !LOGF.busy[wid] ? '' : 'disabled'} title="Find this week's logs now and put each one on the raid it belongs to">🔎 Find logs now</button>
+    </div>
+  </section>`;
+}
+ACT.findLogs = () => findLogsWeek(UI.wid, true);
+ACT.goLogsSettings = () => {
+  UI.tab = 'settings'; history.replaceState(null, '', '#settings'); render();
+  const el = document.querySelector('[data-f="wclGuild"]');
+  if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); }
+};
+function logsCard() {
+  const st = S.settings;
+  const g = parseGuildLink(st.wclGuild);
+  return `<div class="card">
+    <h3 style="margin-bottom:6px">Warcraft Logs</h3>
+    <p class="small muted" style="margin:0 0 10px">The page finds the week's logs by itself and puts each log on the raid it belongs to: the same day, and the raid whose roster has the most players from the log. It then fetches bosses, points and parses. Use one or both sources.</p>
+    <div class="kv">
+      <label>Guild page</label><span><input type="text" value="${esc(st.wclGuild || '')}" data-chg="setting" data-f="wclGuild" placeholder="https://…warcraftlogs.com/guild/id/…" style="min-width:320px">
+        <span class="small ${g ? '' : 'muted'}">${g ? '✓ guild found' : (st.wclGuild ? 'not a guild link' : "Topform's guild page on Warcraft Logs. Logs must be uploaded with the guild Topform chosen.")}</span></span>
+      <label>#logs address</label><span><input type="text" value="${esc(st.logsProxy || '')}" data-chg="setting" data-f="logsProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px">
+        <span class="small muted">the Cloudflare Worker with the Discord bot that reads the #logs channel (see the To-do tab)</span></span>
+    </div>
+  </div>`;
+}
 
 // Tema
 (function initTheme() {

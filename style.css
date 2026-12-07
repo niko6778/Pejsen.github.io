@@ -402,3 +402,5 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 .note-card { position: fixed; z-index: 1000; max-width: 320px; background: var(--card); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.35); font-size: 13px; pointer-events: none; }
 .note-card .nc-head { font-size: 12px; margin-bottom: 4px; }
 .note-card .nc-note { white-space: pre-wrap; }
+.linklike { border: 0; background: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.warn-text { color: var(--warn); }
