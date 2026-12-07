@@ -145,6 +145,8 @@ const parseIso = s => { const [y, m, d] = s.split('-').map(Number); return new D
 const addDays = (s, n) => { const d = parseIso(s); d.setDate(d.getDate() + n); return isoDate(d); };
 const today = () => isoDate(new Date());
 const fmtDay = s => parseIso(s).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+// Raidets dag(e): "Thu 10 Dec", eller "Thu 10 Dec + Mon 14 Dec" når det fortsætter en anden dag
+const raidDays = r => fmtDay(r.date) + (r.cont && r.cont !== r.date ? ' + ' + fmtDay(r.cont) : '');
 const fmtShort = s => parseIso(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 // Ugens id = datoen for reset-dagen der starter raid-ugen
 function resetOf(s) {
@@ -459,7 +461,13 @@ function createWeek(wid, st = S) {
   for (const tpl of st.settings.raids) {
     const date = addDays(wid, (tpl.day - st.settings.resetDay + 7) % 7);
     if (!w.days.some(d => d.date === date)) w.days.push({ date, signups: [], eventId: '', eventTitle: '', importedAt: null, overrides: {} });
-    w.raids.push(newRaid(withType(tpl, st), date));
+    const r = newRaid(withType(tpl, st), date);
+    // "Continues": raidet fortsætter en anden dag samme uge (samme hold og lockout), fx 20-man torsdag → mandag
+    if (tpl.cont !== undefined && tpl.cont !== '' && +tpl.cont !== +tpl.day) {
+      r.cont = addDays(wid, (+tpl.cont - st.settings.resetDay + 7) % 7);
+      if (r.cont < r.date) [r.date, r.cont] = [r.cont, r.date]; // første dag i lockout-ugen først
+    }
+    w.raids.push(r);
   }
   w.days.sort((a, b) => a.date.localeCompare(b.date));
   st.weeks[wid] = w;
@@ -1238,10 +1246,20 @@ function raidTree(wid, raids) {
 
 // "Plan the week": vælg hvilke raids der køres på hvilken dag (fx 10-man torsdag og 20-man mandag, eller omvendt)
 function planSection(wid, w) {
-  const days = w.days.filter(d => w.raids.some(r => r.date === d.date));
+  const days = w.days.filter(d => w.raids.some(r => r.date === d.date || r.cont === d.date));
   if (days.length !== 2) return '';
   const [a, b] = days;
-  const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
+  // Samme rækkefølge som fanerne: 40-man, 20-mans, 10-mans. Et raid der fortsætter står på begge dage.
+  // swapped: hvordan det ser ud efter "Switch" (raids på én dag bytter dag; raids over begge dage bliver)
+  const other = x => (x === a.date ? b.date : x === b.date ? a.date : x);
+  const at = (r, swapped) => {
+    if (!swapped) return [r.date, r.cont];
+    const d = other(r.date), c = r.cont ? other(r.cont) : r.cont;
+    return c && c < d ? [c, d] : [d, c];
+  };
+  const names = (date, swapped) => sortRaids(w.raids).filter(r => at(r, swapped).includes(date))
+    .sort((x, y) => y.size - x.size)
+    .map(r => r.name + (at(r, swapped)[1] === date ? ' (continued)' : '')).join(' + ');
   const dayLabel = d => `${parseIso(d.date).toLocaleDateString('en-GB', { weekday: 'long' })} ${fmtShort(d.date)}`;
   const option = (first, second, current) => `
     <button class="plan-opt ${current ? 'active' : ''}" ${current ? 'disabled' : 'data-act="swapDays"'}>
@@ -1254,7 +1272,7 @@ function planSection(wid, w) {
     <p class="small muted" style="margin:4px 0 12px">Choose which raids you clear on which day this week. Switching moves the raids to the other day and their Raid-Helper signups go with them.</p>
     <div class="plan-opts">
       ${option(names(a.date), names(b.date), true)}
-      ${option(names(b.date), names(a.date), false)}
+      ${option(names(a.date, true), names(b.date, true), false)}
     </div>
   </section>`;
 }
@@ -1409,7 +1427,7 @@ function summaryCard(r) {
   const segs = 10;
   const on = Math.round(Math.min(n / r.size, 1) * segs);
   return `<div class="sum-card">
-    <div class="top"><span class="name">${esc(r.name)}</span><span class="small muted">${esc(fmtDay(r.date))}</span></div>
+    <div class="top"><span class="name">${esc(r.name)}</span><span class="small muted">${esc(raidDays(r))}</span></div>
     <div class="top" style="margin-top:4px">
       <span class="count mono">${n}<span>/${r.size}</span></span>
       <span class="pill ${okB === bs.length ? 'ok' : 'warn'}">${okB}/${bs.length} buffs</span>
@@ -1498,6 +1516,7 @@ function raidCard(wid, r, extra = '') {
       ${teamCat(r) ? `<select class="raid-team ${r.team ? '' : 'muted'}" data-chg="raidTeam" data-raid="${r.id}" title="Team: players with this ${teamCat(r)}-man team on the Players tab are preferred here"><option value="">No team</option>${(S.settings.teams[teamCat(r)] || []).map(t => `<option value="${esc(t)}" ${t === r.team ? 'selected' : ''}>Team ${esc(t)}</option>`).join('')}</select>` : ''}
       <select class="raid-type" data-chg="raidType" data-raid="${r.id}" title="Raid type: decides size, tanks, healers and which buffs are needed">${!typeOf(r) ? '<option value="">Choose raid…</option>' : ''}${(S.settings.raidTypes || []).map(t => `<option value="${t.id}" ${t.id === r.type ? 'selected' : ''}>${esc(t.name)} (${t.size})</option>`).join('')}</select>
       <select data-chg="raidDate" data-raid="${r.id}">${[...new Set([r.date, ...boxOf(r)[wid].days.map(d => d.date)])].sort().map(dt => `<option value="${dt}" ${dt === r.date ? 'selected' : ''}>${esc(fmtDay(dt))} · ${esc(dayTime(wid, dt, boxOf(r)))}</option>`).join('')}</select>
+      ${r.size > 10 && !r.forty ? `<select class="${r.cont ? '' : 'muted'}" data-chg="raidCont" data-raid="${r.id}" title="Same team and lockout carry on another day if the raid is not cleared"><option value="">No 2nd day</option>${boxOf(r)[wid].days.map(d => d.date).filter(dt => dt > r.date).map(dt => `<option value="${dt}" ${dt === r.cont ? 'selected' : ''}>continues ${esc(fmtDay(dt))}</option>`).join('')}</select>` : ''}
       <span class="pill ${sizeCls} mono">${full}/${r.size}</span>
       <span class="small muted">${counts.Tank} tanks · ${counts.Healer} healers · ${counts.Melee} melee · ${counts.Ranged} ranged</span>
       <span class="pill ${okB === reqBuffs(bs).length ? 'ok' : 'warn'}">${okB}/${reqBuffs(bs).length} buffs</span>
@@ -1724,12 +1743,13 @@ function viewSettings() {
   <div class="card table-wrap">
     <div class="row" style="margin-bottom:10px"><h3>Raid templates (20 &amp; 10-man tab)</h3><span class="spacer"></span><button class="btn small" data-act="addTpl">＋ Add</button></div>
     <p class="small muted" style="margin-top:0">The raids created in each new week. Size and roles come from the raid type. A player can only be in one raid per <b>lockout</b> each week.</p>
-    <table><thead><tr><th>Name</th><th>Raid type</th><th>Team</th><th>Day</th><th>Lockout</th><th></th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Raid type</th><th>Team</th><th>Day</th><th title="The same team and lockout carry on this day if the raid is not cleared">Continues</th><th>Lockout</th><th></th></tr></thead>
     <tbody>${st.raids.map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="tplField" data-i="${i}" data-f="name"></td>
       <td><select data-chg="tplField" data-i="${i}" data-f="type">${(st.raidTypes || []).map(ty => `<option value="${ty.id}" ${ty.id === t.type ? 'selected' : ''}>${esc(ty.name)} (${ty.size})</option>`).join('')}</select></td>
       <td>${(() => { const ty = (st.raidTypes || []).find(x => x.id === t.type); const cat = ty ? (ty.size <= 10 ? '10' : ty.size <= 20 ? '20' : null) : null; return cat ? `<select data-chg="tplField" data-i="${i}" data-f="team"><option value="">No team</option>${(st.teams[cat] || []).map(x => `<option value="${esc(x)}" ${x === t.team ? 'selected' : ''}>Team ${esc(x)}</option>`).join('')}</select>` : '<span class="muted">–</span>'; })()}</td>
       <td><select data-chg="tplField" data-i="${i}" data-f="day" data-num="1">${DAYS.map((d, k) => `<option value="${k}" ${k === +t.day ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
+      <td><select data-chg="tplField" data-i="${i}" data-f="cont"><option value="">–</option>${DAYS.map((d, k) => k === +t.day ? '' : `<option value="${k}" ${t.cont !== undefined && t.cont !== '' && k === +t.cont ? 'selected' : ''}>${d}</option>`).join('')}</select></td>
       <td><input type="text" value="${esc(t.lockout)}" data-chg="tplField" data-i="${i}" data-f="lockout" style="width:80px"></td>
       <td><button class="btn small danger" data-act="delTpl" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
   </div>
@@ -2025,7 +2045,7 @@ const ACT = {
   },
   async previewSetups() {
     const w = WK()[UI.wid];
-    if (!w || !setupRows(w).length) return toast('No rosters to show yet');
+    if (!w || !setupRows(w, true).length) return toast('No rosters to show yet');
     const url = URL.createObjectURL(await setupImage(UI.wid, w));
     window.open(url, '_blank');
   },
@@ -2038,8 +2058,8 @@ const ACT = {
       if (await ask('Discord is not connected yet. The page needs a webhook for the #roster channel: in Discord, right-click #roster → Edit Channel → Integrations → Webhooks → New Webhook → Copy Webhook URL. Then paste it in Settings → Discord. Open Settings now?', 'Open Settings', false)) ACT.goDiscordSettings();
       return;
     }
-    if (!w || !setupRows(w).length) return toast('No rosters to post yet');
-    const raids = setupRows(w).flat();
+    if (!w || !setupRows(w, true).length) return toast('No rosters to post yet');
+    const raids = setupRows(w, true).flat();
     const tagged = new Set(raids.flatMap(r => r.roster.map(e => e.p)).filter(isDiscordId)).size;
     const q = image
       ? `Post the screenshot of the ${weekLabel(UI.wid)} setups (${raids.map(r => r.name).join(', ')}) in the Discord channel? Nobody is tagged.`
@@ -2101,17 +2121,19 @@ const ACT = {
   async swapDays() {
     const wid = UI.wid;
     const w = WK()[wid];
-    const [a, b] = w.days.filter(d => w.raids.some(r => r.date === d.date)).map(d => d.date);
+    const [a, b] = w.days.filter(d => w.raids.some(r => r.date === d.date || r.cont === d.date)).map(d => d.date);
     const hasRoster = w.raids.some(r => r.roster.length);
     if (hasRoster && !await ask('Switch the days? The raids keep their rosters and their Raid-Helper signups.', 'Switch')) return;
+    const other = x => (x === a ? b : x === b ? a : x);
     for (const r of w.raids) {
-      if (r.date === a) r.date = b;
-      else if (r.date === b) r.date = a;
+      r.date = other(r.date);
+      if (r.cont) r.cont = other(r.cont);
+      if (r.cont && r.cont < r.date) [r.date, r.cont] = [r.cont, r.date]; // første dag først
     }
     // Tilmeldingerne følger raidet: byt også de importerede events mellem de to dage
     const da = w.days.find(x => x.date === a), db = w.days.find(x => x.date === b);
     for (const k of ['signups', 'events', 'eventId', 'eventTitle', 'importedAt', 'overrides']) [da[k], db[k]] = [db[k], da[k]];
-    const names = date => w.raids.filter(r => r.date === date).map(r => r.name).sort().join(' + ');
+    const names = date => w.raids.filter(r => r.date === date || r.cont === date).map(r => r.name).sort().join(' + ');
     commit(`${weekLabel(wid)}: ${names(a)} on ${fmtDay(a)}, ${names(b)} on ${fmtDay(b)}`);
   },
 
@@ -2336,7 +2358,13 @@ const CHG = {
       (found.box[nw] || (found.box[nw] = emptyWeek())).raids.push(r);
       UI.wid = nw;
     }
+    if (r.cont && r.cont <= r.date) delete r.cont;
     commit(`${r.name} moved to ${fmtDay(r.date)}`);
+  },
+  raidCont(d, el) {
+    const { r } = raidOf(d);
+    if (el.value) r.cont = el.value; else delete r.cont;
+    commit(`${r.name} (${fmtDay(r.date)}): ${r.cont ? 'continues ' + fmtDay(r.cont) : 'no 2nd day'}`);
   },
   raidTime(d, el) {
     const { r } = raidOf(d);
@@ -2414,6 +2442,10 @@ const CHG = {
     S.settings.discordHook = v;
     commit(`Settings: Discord webhook ${v ? 'saved' : 'removed'}`); // adressen skrives aldrig i loggen
   },
+  post10(d, el) {
+    S.settings.post10 = el.checked;
+    commit(`Discord: 10-man raids ${el.checked ? 'included in' : 'left out of'} the announcement and screenshot`);
+  },
   teamsField(d, el) {
     const old = (S.settings.teams[d.cat] || []).join(', ');
     S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
@@ -2445,7 +2477,7 @@ const CHG = {
     const old = t[d.f];
     const name = t.name;
     t[d.f] = d.num ? +el.value : el.value;
-    const show = x => d.f === 'day' ? DAYS[x] : d.f === 'type' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
+    const show = x => d.f === 'cont' ? (x === '' || x === undefined ? 'none' : DAYS[+x]) : d.f === 'day' ? DAYS[x] : d.f === 'type' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Raid template ${name}: ${d.f} ${show(old)} → ${show(t[d.f])}`);
   },
   buffField(d, el) {
@@ -2511,8 +2543,12 @@ const HOOK_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhoo
 const isDiscordId = pid => /^\d{17,20}$/.test(pid);
 
 // Ugens raids i rækker: 40-man, så 20-mans, så 10-mans (samme rækkefølge som på siden)
-function setupRows(w) {
-  const raids = sortRaids(w.raids).filter(r => r.roster.length);
+// forPost: til Discord – 10-mans udelades, når "Include 10-man raids" er slået fra
+const post10 = () => S.settings.post10 !== false;
+// "Thu 10 Dec 19:45", og "… · continues Mon 14 Dec 19:45" hvis raidet fortsætter
+const raidWhen = (wid, r) => `${fmtDay(r.date)} ${dayTime(wid, r.date, boxOf(r))}` + (r.cont ? ` · continues ${fmtDay(r.cont)} ${dayTime(wid, r.cont, boxOf(r))}` : "");
+function setupRows(w, forPost = false) {
+  const raids = sortRaids(w.raids).filter(r => r.roster.length && (!forPost || post10() || r.size > 10));
   const t20 = S.settings.teams['20'] || [], t10 = S.settings.teams['10'] || [];
   const rk = (list, r) => (list.indexOf(r.team) + 1) || 99;
   return [
@@ -2524,14 +2560,16 @@ function setupRows(w) {
 
 // Nederst på ugen: send til Discord – announcement (tags) og screenshot (billede) hver for sig
 function discordSection(wid, w) {
-  const has = setupRows(w).length;
+  const has = setupRows(w, true).length;
   const hook = !!S.settings.discordHook;
+  const tens = w.raids.some(r => r.size <= 10 && r.roster.length);
   const off = has ? '' : 'disabled'; // uden webhook er knapperne aktive, men et klik forklarer hvad der mangler
   return `<section class="card discord-send">
     <div class="row">
       <h3 style="margin:0">Discord</h3>
       <span class="small muted">${!hook ? '<b class="warn-text">Not connected yet:</b> add the channel webhook in <button class="linklike" data-act="goDiscordSettings">Settings → Discord</button>.' : !has ? 'Make the rosters first.' : 'Posts in the channel of the webhook (#roster).'}${w.posted ? ' · <b>announcement sent</b>' : ''}</span>
       <span class="spacer"></span>
+      ${tens ? `<label class="small" title="Off: the 10-man raids are left out of the announcement and the screenshot (the setups stay on the page)"><input type="checkbox" data-chg="post10" ${post10() ? 'checked' : ''}> Include 10-man raids</label>` : ''}
       <button class="btn" data-act="postDiscord" data-mode="text" ${off} title="Post a message that tags every player in the rosters, raid by raid">📣 Send announcement to raiders</button>
       <button class="btn" data-act="previewSetups" ${has ? '' : 'disabled'} title="Open the image here, without posting it">🖼 Preview</button>
       <button class="btn primary" data-act="postDiscord" data-mode="image" ${off} title="Post only the image of the setups, no tags">📸 Post screenshot of setups</button>
@@ -2543,7 +2581,7 @@ function discordSection(wid, w) {
 function setupImage(wid, w) {
   const COLW = 150, ROWH = 21, PAD = 12, HEAD = 46, GAP = 14, M = 18, TOP = 54;
   const FONT = '"Segoe UI", Roboto, Arial, sans-serif';
-  const rows = setupRows(w).map(row => row.map(r => {
+  const rows = setupRows(w, true).map(row => row.map(r => {
     const groups = arrangeGroups(r);
     return { r, groups, wd: groups.length * COLW + PAD * 2, ht: HEAD + 18 + 5 * ROWH + PAD };
   }));
@@ -2567,7 +2605,7 @@ function setupImage(wid, w) {
       g.fillStyle = '#e6ebf2'; g.font = `700 16px ${FONT}`;
       g.fillText(r.name, x + PAD, y + 16);
       g.fillStyle = '#8b97a8'; g.font = `12px ${FONT}`;
-      g.fillText(`${fmtDay(r.date)} · ${dayTime(wid, r.date, boxOf(r))} · ${r.roster.length}/${r.size}`, x + PAD, y + 35);
+      g.fillText(`${raidWhen(wid, r)} · ${r.roster.length}/${r.size}`, x + PAD, y + 35);
       b.groups.forEach((members, k) => {
         const gx = x + PAD + k * COLW, gy = y + HEAD;
         g.fillStyle = '#8b97a8'; g.font = `700 10px ${FONT}`;
@@ -2596,7 +2634,7 @@ function setupMessages(wid, w) {
   const tag = pid => (isDiscordId(pid) ? `<@${pid}>` : pName(pid));
   // Én blok pr. raid (overskrift + tags), så et raid aldrig deles over to beskeder
   const blocks = [`📣 **${weekLabel(wid)} raid rosters are up!** (${weekSpan(wid)}) – check which raid you are in:`]
-    .concat(setupRows(w).flat().map(r => `**${r.name}** – ${fmtDay(r.date)} ${dayTime(wid, r.date, boxOf(r))}\n${r.roster.map(e => tag(e.p)).join(' ')}`));
+    .concat(setupRows(w, true).flat().map(r => `**${r.name}** – ${raidWhen(wid, r)}\n${r.roster.map(e => tag(e.p)).join(' ')}`));
   const msgs = [];
   let cur = '';
   for (const b of blocks) {
