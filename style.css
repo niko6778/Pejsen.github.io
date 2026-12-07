@@ -399,3 +399,6 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 .raid-tabs button.active { background: var(--card-2); color: var(--text); border-color: var(--line-2); border-bottom: 1px solid var(--card-2); }
 .raid-tabs .mono { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
 .chip .note-ico { font-size: 10px; opacity: .8; margin-left: -2px; cursor: help; }
+.note-card { position: fixed; z-index: 1000; max-width: 320px; background: var(--card); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.35); font-size: 13px; pointer-events: none; }
+.note-card .nc-head { font-size: 12px; margin-bottom: 4px; }
+.note-card .nc-note { white-space: pre-wrap; }

@@ -1409,9 +1409,12 @@ function summaryCard(r) {
 function chip(pid, c, s, inner, extraCls = "", attrs = "") {
   // Hover: klasse/spec og den note, officererne har skrevet på spilleren (Players-fanen)
   const note = ((S.players[pid] && S.players[pid].note) || "").trim();
-  const title = (c ? c + " – " + s : "") + (note ? (c ? "\n" : "") + "📝 " + note : "");
   if (note) inner = inner.replace("</span>", "</span><span class=\"note-ico\">📝</span>"); // efter navnet
-  return `<div class="chip ${extraCls}" ${attrs} style="--cls:${clsColor(c)}" title="${esc(title)}"><span class="cls-icon">${esc((c || "?").charAt(0))}</span>${inner}</div>`;
+  // Med note: et eget hover-kort der vises med det samme (se showNoteCard). Uden note: browserens titel.
+  const hover = note
+    ? `data-note="${esc(note)}" data-who="${esc(pName(pid))}" data-spec="${esc(c ? c + " – " + s : "")}"`
+    : `title="${esc(c ? c + " – " + s : "")}"`;
+  return `<div class="chip ${extraCls}" ${attrs} style="--cls:${clsColor(c)}" ${hover}><span class="cls-icon">${esc((c || "?").charAt(0))}</span>${inner}</div>`;
 }
 
 function raidCard(wid, r, extra = '') {
@@ -2595,6 +2598,26 @@ async function postToHook(hook, content, file, noTags) {
     throw new Error(`Discord answered ${res.status}${why ? ': ' + why : ''}`);
   }
 }
+
+// ---------- Hover-kort med spillerens note ----------
+function noteCard() {
+  let el = $('note-card');
+  if (!el) { el = document.createElement('div'); el.id = 'note-card'; el.className = 'note-card'; el.hidden = true; document.body.appendChild(el); }
+  return el;
+}
+document.addEventListener('mouseover', e => {
+  const c = e.target.closest && e.target.closest('.chip[data-note]');
+  const card = noteCard();
+  if (!c || DRAG) { card.hidden = true; return; }
+  card.innerHTML = `<div class="nc-head"><b>${esc(c.dataset.who)}</b> <span class="muted">${esc(c.dataset.spec)}</span></div><div class="nc-note">📝 ${esc(c.dataset.note)}</div>`;
+  card.hidden = false;
+  const b = c.getBoundingClientRect(), cw = card.offsetWidth, ch = card.offsetHeight;
+  const left = Math.min(window.innerWidth - cw - 8, Math.max(8, b.left));
+  const top = b.bottom + 6 + ch > window.innerHeight ? b.top - ch - 6 : b.bottom + 6;
+  card.style.left = left + 'px'; card.style.top = top + 'px';
+});
+document.addEventListener('dragstart', () => { noteCard().hidden = true; }, true);
+window.addEventListener('scroll', () => { const c = $('note-card'); if (c) c.hidden = true; }, { passive: true });
 
 // ---------- Træk og slip navneskilte ----------
 // Træk en spiller fra bænken ind i en gruppe, mellem grupper, mellem raids (fx 10-man A ↔ AA) eller tilbage på bænken.
