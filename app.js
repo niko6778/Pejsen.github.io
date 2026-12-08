@@ -102,6 +102,7 @@ const DEFAULT_SETTINGS = {
     { id: 'a10b', name: 'Alt 10-man B', type: 'barrow', lockout: 'alt10' },
   ],
   altEventIds: [], // Raid-Helper events der er flyttet til "Raider alt run"
+  altChannels: [], // Discord-kanaler hvis signups altid går til "Raider alt run"
   // 40-man raids (fanen "40-man") – bruges kun hvis raid-typen mangler
   forty: { size: 40, tanks: 4, healers: 10 },
   // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller. min = hvor mange af klassen der skal til.
@@ -428,6 +429,7 @@ function migrate(st) {
     // "Raider alt run": 20-mands + 2× 10-mands hold pr. dag, og events man har flyttet derover
     if (!Array.isArray(set.altRaids)) set.altRaids = clone(DEFAULT_SETTINGS.altRaids);
     if (!Array.isArray(set.altEventIds)) set.altEventIds = [];
+    if (!Array.isArray(set.altChannels)) set.altChannels = [];
     set.v = 12;
   }
 }
@@ -530,6 +532,48 @@ function syncAll() { for (const w of [...Object.values(S.weeks), ...Object.value
 // Et 40-man raid på en dato
 // Fanen "Raider alt run" (S.forty.weeks): egne raid-dage, egne Raid-Helper-signups og egne raids.
 // Den rører ikke main-raidene: egen lockout, tæller ikke i Attendance eller Points.
+// Flyt en raid-dag mellem Raids og Raider alt run. Eventsene og deres Discord-kanal huskes,
+// så alle senere signups fra den kanal også havner på Raider alt run (og tilbage, hvis man flytter den tilbage).
+function moveDayBetween(wid, date, toAlt) {
+  const from = (toAlt ? S.weeks : S.forty.weeks)[wid];
+  const day = from && from.days.find(x => x.date === date);
+  if (!day) return null;
+  const box = toAlt ? S.forty.weeks : S.weeks;
+  const to = box[wid] = box[wid] || (toAlt ? emptyWeek() : createWeek(wid));
+  const evsOf = x => x.events || (x.signups.length ? [{ id: x.eventId, title: x.eventTitle, signups: x.signups }] : []);
+  const old = to.days.find(x => x.date === date);
+  if (old) { old.events = [...evsOf(old), ...evsOf(day)]; fortyDayFromEvents(old); }
+  else { to.days.push(day); to.days.sort((a, b) => a.date.localeCompare(b.date)); }
+  from.days = from.days.filter(x => x !== day);
+  if (toAlt && !to.raids.some(r => r.date === date)) to.raids.push(...newAltDayRaids(date));
+  const evs = evsOf(day);
+  const ids = new Set(S.settings.altEventIds || []), chans = new Set(S.settings.altChannels || []);
+  for (const e of evs) for (const id of String(e.id || '').split('+').filter(Boolean)) toAlt ? ids.add(id) : ids.delete(id);
+  for (const e of evs) if (e.channelId) toAlt ? chans.add(String(e.channelId)) : chans.delete(String(e.channelId));
+  S.settings.altEventIds = [...ids]; S.settings.altChannels = [...chans];
+  return day.eventTitle || evs.map(e => e.title).join(' + ');
+}
+// Et event der er flyttet til alt run, men importeret før kanalen blev gemt: husk dets kanal nu
+function learnAltChannel(ev) {
+  if (!ev.channelId || !(S.settings.altEventIds || []).includes(String(ev.id))) return;
+  const chans = new Set(S.settings.altChannels || []);
+  if (!chans.has(ev.channelId)) { chans.add(ev.channelId); S.settings.altChannels = [...chans]; }
+}
+// Én gang (8. dec.): "Barrow Deeps rep run" fredag 11. dec. flyttes fra Raids til Raider alt run
+function autoMoveAlt() {
+  if (CLOUD.enabled && !CLOUD.ready) return;
+  if (S.settings.altMoveSeed >= 1) return;
+  let n = 0;
+  for (const [wid, w] of Object.entries(S.weeks)) {
+    for (const d of w.days.slice()) {
+      const titles = [d.eventTitle, ...(d.events || []).map(e => e.title)].join(' ');
+      if (/barrow deeps rep run/i.test(titles) && moveDayBetween(wid, d.date, true) !== null) n++;
+    }
+  }
+  S.settings.altMoveSeed = 1;
+  if (n) log(`Moved ${n} "Barrow Deeps rep run" day${n > 1 ? 's' : ''} to Raider alt run`);
+  save();
+}
 // Ugens raids for en ny dag på "Raider alt run" (Settings: altRaids)
 function newAltDayRaids(date) {
   const tpls = S.settings.altRaids && S.settings.altRaids.length ? S.settings.altRaids : null;
@@ -681,6 +725,7 @@ function parseRaidHelper(text) {
   }
   return {
     id: String(obj.id || obj.raidId || ''),
+    channelId: String(obj.channelId || obj.channelid || ''),
     title: obj.title || obj.displayTitle || 'Raid-Helper event',
     date: date || today(),
     time,
@@ -721,8 +766,9 @@ function parseChannelLink(s) {
   return m ? { server: m[1], channel: m[2] } : null;
 }
 // Find et event (id) i ugen: ny form (day.events) eller ældre enkelt-import (day.eventId)
-function findWeekEvent(wid, id) {
-  for (const d of (WK()[wid] || {}).days || []) {
+function findWeekEvent(wid, id) { return findEventIn(WK()[wid], id); }
+function findEventIn(w, id) {
+  for (const d of (w || {}).days || []) {
     const e = (d.events || []).find(x => x.id === id);
     if (e) return { day: d, signups: e.signups, title: e.title };
     if (!d.events && d.eventId === id) return { day: d, signups: d.signups, title: d.eventTitle };
@@ -732,13 +778,15 @@ function findWeekEvent(wid, id) {
 // Alt-run-signups: events i alt-run-kanalen (Settings → Raid-Helper), eller med "alt run" i titlen
 function isAltEvent(e) {
   if ((S.settings.altEventIds || []).includes(String(e.id))) return true;
+  if (e.channelId && (S.settings.altChannels || []).includes(String(e.channelId))) return true;
   const ch = parseChannelLink(S.settings.rhAltChannel);
   if (ch && String(e.channelId || '') === ch.channel) return true;
   return /\balt[\s-]*runs?\b/i.test(e.title || '');
 }
 async function listWeekEvents(wid) {
   const ids = new Set();
-  for (const d of (WK()[wid] || {}).days || []) { if (d.eventId) ids.add(d.eventId); for (const e of d.events || []) if (e.id) ids.add(e.id); }
+  // Begge faner: events kan flytte fra Raids til Raider alt run (deres Discord-kanal er en alt-run-kanal)
+  for (const w of [S.weeks[wid], S.forty.weeks[wid]]) for (const d of (w || {}).days || []) { if (d.eventId) ids.add(d.eventId); for (const e of d.events || []) if (e.id) ids.add(e.id); }
   const proxy = (S.settings.rhProxy || '').trim();
   if (proxy) {
     const d0 = parseIso(wid);
@@ -746,14 +794,13 @@ async function listWeekEvents(wid) {
     const u = new URL(proxy);
     u.searchParams.set('start', start);
     u.searchParams.set('end', start + 7 * 86400 - 1);
-    const ch = parseChannelLink(isForty() ? S.settings.rhAltChannel : S.settings.rhChannel);
-    if (ch) u.searchParams.set('channel', ch.channel);
+    const ch = parseChannelLink(S.settings.rhChannel); // kun main-kanalen + alt-run-kanalerne
     // Fejler listen (fx mangler SERVER_ID/RH_KEY i Worker'en), opdateres de importerede events alligevel
     try {
       const res = await fetch(u);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
-      for (const e of j.events || j.postedEvents || []) if (e.id && isAltEvent(e) === isForty()) ids.add(String(e.id));
+      for (const e of j.events || j.postedEvents || []) if (e.id && (!ch || String(e.channelId) === ch.channel || isAltEvent(e))) ids.add(String(e.id));
     } catch (e) { RH.err[wid] = `event list: ${e.message}`; }
   }
   return [...ids];
@@ -767,10 +814,16 @@ async function rhSyncWeek(wid, manual) {
     for (const id of await listWeekEvents(wid)) {
       try {
         const ev = parseRaidHelper(await fetchEvent(id));
-        const prev = findWeekEvent(wid, ev.id);
+        learnAltChannel(ev);
+        const alt = isAltEvent(ev);
+        const inMain = findEventIn(S.weeks[wid], ev.id), inAlt = findEventIn(S.forty.weeks[wid], ev.id);
+        // Et alt-run-event der ligger under Raids flyttes over på Raider alt run
+        if (alt && inMain) { moveDayBetween(wid, inMain.day.date, true); changed.push(`"${ev.title}" → Raider alt run`); continue; }
+        const prev = alt ? inAlt : (inMain || inAlt);
+        const toAlt = alt || (!inMain && !!inAlt);
         if (!prev && resetOf(ev.date) !== wid) continue; // et nyt event i en anden uge
         if (prev && prev.title === ev.title && JSON.stringify(prev.signups) === JSON.stringify(ev.signups)) continue; // uændret
-        importFortyEvent(ev, prev ? prev.day.date : ev.date);
+        importFortyEvent(ev, prev ? prev.day.date : ev.date, toAlt);
         changed.push(`"${ev.title}" (${ev.signups.length})`);
       } catch (e) { failed.push(e); }
     }
@@ -1139,6 +1192,7 @@ function autoTickTodos() {
 }
 function render() {
   try { autoTickTodos(); } catch (e) { /* CLOUD/WCLR ikke klar endnu */ }
+  try { autoMoveAlt(); } catch (e) { /* CLOUD ikke klar endnu */ }
   if (UI.autoWeek) UI.weekId = UI.fortyWeekId = relevantWeek();
   let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { /* CLOUD ikke klar endnu */ }
   if ((UI.tab === 'week' || UI.tab === 'forty') && cloudOk) ensureWeek(UI.wid);
@@ -1978,9 +2032,8 @@ function renderFortyDialog(d, imp) {
 // Læg et Raid-Helper event på en 40-man raid-dag (opretter uge, dag og 40-man raid hvis de mangler)
 // Læg et Raid-Helper event på en raid-dag. En dag kan have flere events (de slås sammen til én liste).
 // Ugen oprettes med alle skabelon-raids, hvis den mangler.
-function importFortyEvent(ev, date) {
+function importFortyEvent(ev, date, alt = isForty()) {
   const wid = resetOf(date);
-  const alt = isForty();
   const w = alt ? (S.forty.weeks[wid] = S.forty.weeks[wid] || emptyWeek()) : (S.weeks[wid] || createWeek(wid));
   let day = w.days.find(x => x.date === date);
   if (!day) { day = newDay(date); w.days.push(day); w.days.sort((a, b) => a.date.localeCompare(b.date)); }
@@ -1988,7 +2041,7 @@ function importFortyEvent(ev, date) {
   // Ældre dag med én import: gør den til et event, så den kan slås sammen med flere
   if (!day.events) day.events = day.signups.length ? [{ id: day.eventId, title: day.eventTitle, signups: day.signups, importedAt: day.importedAt }] : [];
   ensurePlayers(ev.signups);
-  const e = { id: ev.id, title: ev.title, date: ev.date, time: ev.time, signups: ev.signups, importedAt: Date.now() };
+  const e = { id: ev.id, channelId: ev.channelId || '', title: ev.title, date: ev.date, time: ev.time, signups: ev.signups, importedAt: Date.now() };
   const i = day.events.findIndex(x => x.id && x.id === ev.id);
   if (i >= 0) day.events[i] = e; else day.events.push(e);
   fortyDayFromEvents(day);
@@ -2069,6 +2122,10 @@ const ACT = {
         try {
           const ev = parseRaidHelper(await fetchEvent(line));
           const { wid, day } = importFortyEvent(ev, imp.forDay || ev.date);
+          if (isForty()) { // importeret på Raider alt run: eventet og dets kanal hører til alt run fremover
+            S.settings.altEventIds = [...new Set([...(S.settings.altEventIds || []), ev.id])];
+            if (ev.channelId) S.settings.altChannels = [...new Set([...(S.settings.altChannels || []), ev.channelId])];
+          }
           UI.wid = wid;
           done.push(`"${ev.title}" → ${fmtDay(day.date)}`);
         } catch (e) { failed.push(e); }
@@ -2208,34 +2265,17 @@ const ACT = {
     commit(`Added ${tabTag()}raid day ${fmtDay(date)}`);
   },
   // Flyt en raid-dag (med dens Raid-Helper events) mellem Raids og Raider alt run.
-  // Eventsene huskes, så synkroniseringen bliver ved med at lægge dem på den nye fane.
   async moveDayTab(d) {
     const toAlt = !isForty();
     const wid = UI.wid;
     const from = WK()[wid];
-    const day = from.days.find(x => x.date === d.date);
-    if (!day) return;
     const raidsOn = from.raids.filter(r => r.date === d.date || r.cont === d.date);
-    const target = toAlt ? 'Raider alt run' : 'Raids';
-    if (raidsOn.length && !await ask(`${fmtDay(d.date)} has ${raidsOn.map(r => r.name).join(', ')} on this tab. Move the day's signups to ${target}? The raids stay here without signups.`, 'Move')) return;
-    const box = toAlt ? S.forty.weeks : S.weeks;
-    const to = box[wid] = box[wid] || (toAlt ? emptyWeek() : createWeek(wid));
-    const old = to.days.find(x => x.date === d.date);
-    if (old) {
-      // Dagen findes allerede derovre: slå eventsene sammen
-      const evs = old.events || (old.signups.length ? [{ id: old.eventId, title: old.eventTitle, signups: old.signups }] : []);
-      old.events = [...evs, ...(day.events || (day.signups.length ? [{ id: day.eventId, title: day.eventTitle, signups: day.signups }] : []))];
-      fortyDayFromEvents(old);
-    } else { to.days.push(day); to.days.sort((a, b) => a.date.localeCompare(b.date)); }
-    from.days = from.days.filter(x => x !== day);
-    if (toAlt && !to.raids.some(r => r.date === d.date)) to.raids.push(...newAltDayRaids(d.date));
-    const ids = [...(day.events || []).map(e => e.id), ...String(day.eventId || '').split('+')].filter(Boolean).map(String);
-    const set = new Set(S.settings.altEventIds || []);
-    for (const id of ids) toAlt ? set.add(id) : set.delete(id);
-    S.settings.altEventIds = [...set];
+    if (raidsOn.length && !await ask(`${fmtDay(d.date)} has ${raidsOn.map(r => r.name).join(', ')} on this tab. Move the day's signups to ${toAlt ? 'Raider alt run' : 'Raids'}? The raids stay here without signups.`, 'Move')) return;
+    const title = moveDayBetween(wid, d.date, toAlt);
+    if (title === null) return;
     if (toAlt) { UI.tab = 'forty'; UI.fortyWeekId = wid; } else { UI.tab = 'week'; UI.weekId = wid; }
     history.replaceState(null, '', '#' + UI.tab);
-    commit(`Moved ${fmtDay(d.date)} (${day.eventTitle || 'signups'}) to ${target}`);
+    commit(`Moved ${fmtDay(d.date)} (${title || 'signups'}) to ${toAlt ? 'Raider alt run' : 'Raids'}`);
   },
   async removeDay(d) {
     const w = WK()[UI.wid];
