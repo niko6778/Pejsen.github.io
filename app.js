@@ -71,7 +71,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 9,           // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 10,          // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
@@ -90,7 +90,7 @@ const DEFAULT_SETTINGS = {
   ],
   // Raid-typer: hvert raid i spillet har sin egen størrelse, roller og buff-krav (se buffs[].modes)
   raidTypes: [
-    { id: 'barrow', name: 'Barrow Deeps',   size: 10, tanks: 2, healers: 2 },
+    { id: 'barrow', name: 'Barrow Deeps',   size: 10, tanks: 2, healers: 2, alt: true }, // alt: alt-run, påvirker ikke main-raids
     { id: 'hyjal',  name: 'Hyjal Summit',   size: 20, tanks: 2, healers: 4 },
     { id: 'ony',    name: "Onyxia's Lair",  size: 40, tanks: 4, healers: 10 },
   ],
@@ -193,10 +193,27 @@ const CLAUDE_TODOS_2 = [
   '#logs: create a Discord bot (discord.com/developers → New Application → Bot), turn on Message Content Intent, invite it to the server with View Channel + Read Message History on #logs, and add DISCORD_BOT and LOGS_CHANNEL_ID to the Cloudflare Worker – then paste the Worker address in Settings → Warcraft Logs → #logs address',
   'Leave Settings → Raid-Helper → Signup channel empty: signups are in both #raid-torsdag and #raid-mandag',
 ];
+// Runde 3 (8. dec.): funktionstest – ting der skal tjekkes, når opsætningen er lavet
+const CLAUDE_TODOS_3 = [
+  'After saving the Warcraft Logs API key: check that it says "saved for all raid leaders". If it says "this browser only", the Firebase rules must let raid leaders write /wcl',
+  'After the Worker is set up: open the Worker address + /signup?day=thu and + /logs in the browser and check that neither shows an "error"',
+];
 function seedTodos(st) {
   const at = Date.now();
   if (st.todoSeed < 1) { for (const text of CLAUDE_TODOS) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 1; }
   if (st.todoSeed < 2) { for (const text of CLAUDE_TODOS_2) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 2; }
+  if (st.todoSeed < 3) {
+    // "Log Analysis"-siden blev aldrig lavet – nøglen gemmes nu i Settings → Warcraft Logs
+    for (const t of st.todos) if (/Log Analysis page/.test(t.text)) t.text = 'Save the Warcraft Logs API key in Settings → Warcraft Logs (create a client at warcraftlogs.com/api/clients)';
+    for (const text of CLAUDE_TODOS_3) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false });
+    st.todoSeed = 3;
+  }
+  if (st.todoSeed < 4) {
+    // Lavet af Claude 8. dec. (v38): krydses af én gang
+    const DONE_4 = [/enhanc.*shaman/i, /AI selv sletter/i, /barrow/i];
+    for (const t of st.todos) if (!t.done && DONE_4.some(re => re.test(t.text))) { t.done = true; t.doneBy = 'Claude'; t.doneAt = at; }
+    st.todoSeed = 4;
+  }
 }
 
 function normalize(s) {
@@ -389,6 +406,12 @@ function migrate(st) {
       }
     }
     set.v = 9;
+  }
+  if (set.v < 10) {
+    // Barrow Deeps er et alt-run for sig selv (8. dec.): ingen indflydelse på main-holdenes raids
+    const bd = (set.raidTypes || []).find(t => t.id === 'barrow');
+    if (bd && bd.alt === undefined) bd.alt = true;
+    set.v = 10;
   }
 }
 // Hold-kategori ud fra raidets størrelse: '10', '20' eller null (40-man har ingen hold)
@@ -786,6 +809,9 @@ function findRaid(id) {
   return null;
 }
 const boxOf = r => (r.forty ? S.forty.weeks : S.weeks);
+// Alt-run (raid-type med "Alt run", fx Barrow Deeps): står for sig selv og påvirker ikke main-raidene –
+// ikke med i "Split 40-man", giver ikke "raided earlier"-bonus, og tæller ikke i attendance eller points.
+const isAlt = r => !!((S.settings.raidTypes || []).find(t => t.id === r.type) || {}).alt;
 // Raids der deler lockout-regler med r (samme uge, samme fane)
 function raidPool(wid, r) {
   const w = boxOf(r)[wid];
@@ -852,7 +878,24 @@ function arrangeGroups(r) {
   shadow.forEach((e, k) => { if (k < nh && room(hg[k])) put(e, hg[k]); });
   const firstFree = pref => pref.find(room) ?? [...Array(G).keys()].find(room);
   // Tanks i de første grupper
-  for (const e of list.filter(e => role(e) === 'Tank' && !used.has(e.i)).sort(byClass)) put(e, firstFree(other.length ? other : hg));
+  // Med flere Enhancement-shamaner deles tanks over flere grupper, så hver tank-gruppe kan få en shaman
+  const tanks = list.filter(e => role(e) === 'Tank' && !used.has(e.i)).sort(byClass);
+  const nEnh = list.filter(e => e.c === 'Shaman' && e.s === 'Enhancement' && !used.has(e.i)).length;
+  const perGroup = nEnh > 1 ? Math.max(1, Math.ceil(tanks.length / nEnh)) : 5;
+  const tankRoom = g => room(g) && groups[g].filter(x => role(x) === 'Tank').length < perGroup;
+  for (const e of tanks) { const pref = other.length ? other : hg; put(e, pref.find(tankRoom) ?? firstFree(pref)); }
+  // Enhancement-shamaner i tank-grupperne (Tremor/Windfury til tanks og melee), spredt så flere tank-grupper får én
+  const tankGroups = [...Array(G).keys()].filter(g => groups[g].some(e => role(e) === 'Tank'));
+  const shamCount = g => groups[g].filter(e => e.c === 'Shaman').length;
+  for (const e of list.filter(e => e.c === 'Shaman' && e.s === 'Enhancement' && !used.has(e.i))) {
+    const g = tankGroups.filter(room).sort((a, b) => shamCount(a) - shamCount(b))[0];
+    if (g !== undefined) put(e, g);
+  }
+  // Elemental-shamaner med healerne (resto-shamaner er healers og står der allerede)
+  for (const e of list.filter(e => e.c === 'Shaman' && e.s === 'Elemental' && !used.has(e.i))) {
+    const g = hg.filter(room).sort((a, b) => shamCount(a) - shamCount(b))[0];
+    if (g !== undefined) put(e, g);
+  }
   // Ret-paladins spredes, så flere grupper får en aura
   const palCount = g => groups[g].filter(e => e.c === 'Paladin').length;
   for (const e of list.filter(e => e.c === 'Paladin' && !used.has(e.i))) {
@@ -872,7 +915,7 @@ function arrangeGroups(r) {
 
 // Første raid tidligere samme uge, som spilleren er sat ind i (eller null)
 function earlierRaid(wid, r, pid) {
-  return raidPool(wid, r).find(x => x !== r && x.date < r.date && x.roster.some(e => e.p === pid)) || null;
+  return raidPool(wid, r).find(x => x !== r && !isAlt(x) && x.date < r.date && x.roster.some(e => e.p === pid)) || null;
 }
 function roleCounts(r) {
   const c = { Tank: 0, Healer: 0, Melee: 0, Ranged: 0 };
@@ -899,6 +942,7 @@ function computeAttendance() {
     const all = [...((S.weeks[wid] && S.weeks[wid].raids) || []), ...((S.forty.weeks[wid] && S.forty.weeks[wid].raids) || [])];
     for (const r of all) {
       if (!(r.done || r.date < now)) continue;          // kun raids der er overstået / markeret færdige
+      if (isAlt(r)) continue;                            // alt-runs tæller ikke
       if (!r.signups.length && !r.roster.length) continue;
       (groups[r.lockout] = groups[r.lockout] || []).push(r);
     }
@@ -941,7 +985,7 @@ function autofill(wid, r) {
   const roster = r.roster.slice();
   const taken = new Set(roster.map(e => e.p));
   // Spillere der er i et raid tidligere samme uge (fx torsdag) prioriteres i de senere raids (fx mandag)
-  const earlier = new Set(raidPool(wid, r).filter(x => x !== r && x.date < r.date).flatMap(x => x.roster.map(e => e.p)));
+  const earlier = new Set(raidPool(wid, r).filter(x => x !== r && !isAlt(x) && x.date < r.date).flatMap(x => x.roster.map(e => e.p)));
   // Hold-præference (Players-fanen): plus i det foretrukne raid, minus i de andre raids med samme lockout
   // (fx foretrækker 10-man B → trækkes ned i 10-man A). Roller kommer altid først, og en manglende buff
   // vejer "Buff weight" – så er Team preference lavere end den, vinder det optimale setup.
@@ -1040,7 +1084,32 @@ function benchList(wid, r) {
 
 
 // ---------- 6. Visninger ----------
+// Opsætnings-to-do'er krydses selv af, når siden kan se at de er lavet (de fjernes aldrig igen af sig selv)
+const AUTO_TODOS = [
+  [/Cloudflare Worker for Raid-Helper/, () => !!S.settings.rhProxy],
+  [/Discord link to the signup channel/, () => true], // erstattet af "Leave … Signup channel empty"
+  [/Leave Settings → Raid-Helper → Signup channel empty/, () => !S.settings.rhChannel],
+  [/webhook on #roster/, () => !!S.settings.discordHook],
+  [/guild page from warcraftlogs\.com/, () => !!parseGuildLink(S.settings.wclGuild)],
+  [/Save the Warcraft Logs API key/, () => !!WCLR.id],
+  [/^#logs: create a Discord bot/, () => !!S.settings.logsProxy],
+  [/other raid leaders to sign in/, () => !!CLOUD.officers && Object.values(CLOUD.officers).filter(Boolean).length >= 2],
+];
+function autoTickTodos() {
+  if (CLOUD.enabled && !CLOUD.ready) return; // vent til den fælles database er hentet
+  let n = 0;
+  for (const t of S.todos) {
+    if (t.done || t.by !== 'Claude') continue;
+    const rule = AUTO_TODOS.find(([re]) => re.test(t.text));
+    let ok = false; try { ok = rule && rule[1](); } catch (e) { /* ikke klar endnu */ }
+    if (!ok) continue;
+    t.done = true; t.doneBy = 'the page (set up)'; t.doneAt = Date.now(); n++;
+    log(`To-do done (set up): ${t.text}`);
+  }
+  if (n) save();
+}
 function render() {
+  try { autoTickTodos(); } catch (e) { /* CLOUD/WCLR ikke klar endnu */ }
   if (UI.autoWeek) UI.weekId = relevantWeek();
   let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { /* CLOUD ikke klar endnu */ }
   if (UI.tab === 'week' && cloudOk) ensureWeek(UI.weekId);
@@ -1171,7 +1240,7 @@ async function splitFrom40(wid, r40) {
   const t20 = S.settings.teams['20'] || [];
   const twenties = w.raids.filter(r => r.size > 10 && r.size <= 20).sort((a, b) => t20.indexOf(a.team) - t20.indexOf(b.team));
   const t10 = S.settings.teams['10'] || [];
-  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
+  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && !isAlt(r) && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
   const all = [...twenties, ...twenties.flatMap(tensOf)];
   const filled = all.filter(r => r.roster.length);
   if (filled.length && !await ask(`Replace the rosters of ${filled.map(r => r.name).join(', ')} with a split of the 40-man roster?`, 'Split')) return;
@@ -1218,7 +1287,7 @@ function raidTree(wid, raids) {
       <span class="tree-arrow">↓</span>
       <button class="btn primary" data-act="splitFrom40" data-raid="${forties[0].id}" ${canSplit ? '' : 'disabled'}
         title="${canSplit ? 'Fill the 20-man and 10-man raids with the players from the 40-man roster' : 'Make the 40-man roster first (Auto-fill on the 40-man raid)'}">Split 40-man into 20s and 10s</button>
-      <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, and each 20-man fills its 10-mans the same way – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
+      <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, ${tens.some(r => !isAlt(r)) ? 'and each 20-man fills its 10-mans the same way' : 'not the alt runs'} – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
       <button class="btn danger" data-act="clearAllRosters" ${clearable ? '' : 'disabled'} title="${clearable ? 'Empty the rosters of all raids in this week that have not been played yet' : 'All raids in this week are over (or have no players)'}">Clear all rosters</button>
     </div>` : '';
   // Under-faner: 40-man | 20-man A (med 10-man A og AA) | 20-man B (med 10-man B og BB) | øvrige raids
@@ -1229,7 +1298,7 @@ function raidTree(wid, raids) {
       ${kids.length ? `<div class="tree-kids">${kids.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
     </div>`;
   };
-  const kidsOf = r20 => tens.filter(r => r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
+  const kidsOf = r20 => tens.filter(r => !isAlt(r) && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
   for (const r20 of twenties) kidsOf(r20).forEach(r => used.add(r));
   const rest = raids.filter(r => !used.has(r));
   const tabs = [];
@@ -1238,7 +1307,7 @@ function raidTree(wid, raids) {
   if (rest.length) tabs.push({ id: 'rest', list: rest, html: () => `<div class="tree-kids">${rest.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` });
   if (!tabs.length) return '';
   const cur = tabs.find(t => t.id === UI.raidTab) || tabs[0];
-  const label = t => t.id === 'rest' ? 'Other raids' : t.list.map(r => esc(r.name)).join(' · ');
+  const label = t => t.id === 'rest' ? (t.list.every(isAlt) ? 'Alt runs' : 'Other raids') : t.list.map(r => esc(r.name)).join(' · ');
   const fill = t => { const n = t.list.reduce((s, r) => s + r.roster.length, 0), m = t.list.reduce((s, r) => s + r.size, 0); return `<span class="mono">${n}/${m}</span>`; };
   return `<nav class="raid-tabs">${tabs.map(t => `<button class="${t === cur ? 'active' : ''}" data-act="raidTab" data-id="${esc(t.id)}">${label(t)} ${fill(t)}</button>`).join('')}</nav>
   <div class="raid-tree">${cur.html()}</div>`;
@@ -1727,12 +1796,13 @@ function viewSettings() {
     <div class="row" style="margin-bottom:10px"><h3>Raid types</h3><span class="spacer"></span><button class="btn small" data-act="addRaidType">＋ Add raid</button></div>
     <p class="small muted" style="margin-top:0">One row per raid in the game. Each raid type has its own size and roles, and its own buffs in the table below.
       Changes apply to new raids and when you pick a raid type on a raid card.</p>
-    <table><thead><tr><th>Raid</th><th>Size</th><th>Tanks</th><th>Healers</th><th></th></tr></thead>
+    <table><thead><tr><th>Raid</th><th>Size</th><th>Tanks</th><th>Healers</th><th title="An alt run stands on its own: not filled by Split 40-man, gives no 'raided earlier' bonus, and does not count in Attendance or Points">Alt run</th><th></th></tr></thead>
     <tbody>${(st.raidTypes || []).map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="typeField" data-i="${i}" data-f="name"></td>
       <td><input type="number" value="${t.size}" data-chg="typeField" data-i="${i}" data-f="size" data-num="1" style="width:70px"></td>
       <td><input type="number" value="${t.tanks}" data-chg="typeField" data-i="${i}" data-f="tanks" data-num="1" style="width:60px"></td>
       <td><input type="number" value="${t.healers}" data-chg="typeField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
+      <td style="text-align:center"><input type="checkbox" ${t.alt ? 'checked' : ''} data-chg="typeAlt" data-i="${i}" title="Alt run: does not affect the main raids"></td>
       <td><button class="btn small danger" data-act="delRaidType" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:12px">
       <span class="small muted">New raids on the 40-man tab are</span>
@@ -2451,6 +2521,11 @@ const CHG = {
     S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
     commit(`Settings: ${d.cat}-man teams ${old || 'none'} → ${S.settings.teams[d.cat].join(', ') || 'none'}`);
   },
+  typeAlt(d, el) {
+    const t = S.settings.raidTypes[+d.i];
+    t.alt = el.checked;
+    commit(`Raid type ${t.name}: ${t.alt ? 'alt run (does not affect the main raids)' : 'main raid'}`);
+  },
   typeField(d, el) {
     const t = S.settings.raidTypes[+d.i];
     const old = t[d.f];
@@ -2912,7 +2987,7 @@ function startCloud() {
       CLOUD.officersError = /permission/i.test(err.message) ? 'rules' : err.message;
       if (UI.tab === 'settings') safeRender();
     });
-    watchWclKey(); // Warcraft Logs-nøglen fra Log Analysis
+    watchWclKey(); // Warcraft Logs-nøglen fra Settings
     CLOUD.ref = firebase.database().ref('roster');
     CLOUD.ref.on('value', snap => {
       const v = snap.val();
@@ -3023,7 +3098,7 @@ function accessCard() {
 }
 
 // ---------- 9. Warcraft Logs: bosser pr. spiller (attendance) og parses ----------
-// Bruger den fælles API-nøgle, som Log Analysis gemmer i Firebase under /wcl (kun raid leaders kan læse den).
+// Bruger den fælles API-nøgle, som Settings → Warcraft Logs gemmer i Firebase under /wcl (kun raid leaders kan læse den).
 // Pr. raid indsætter man linket til loggen; så hentes hvilke bosser hver spiller var med til at dræbe og deres parses.
 const WCLR = { id: '', secret: '', token: null, exp: 0, host: '', keyState: 'none' };
 function loadWclKey() {
@@ -3047,7 +3122,7 @@ function parseWclLink(text) {
   return { host: host.split('.').length > 2 ? host : 'www.' + host, code: m[2] };
 }
 async function wclQuery(host, query, variables) {
-  if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it on the Log Analysis page.');
+  if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it in Settings → Warcraft Logs.');
   if (!WCLR.token || WCLR.host !== host || Date.now() > WCLR.exp - 60000) {
     const res = await fetch(`https://${host}/oauth/token`, {
       method: 'POST',
@@ -3127,7 +3202,7 @@ function logStats() {
   const st = {};
   const S0 = pid => (st[pid] = st[pid] || { pts: 0, kills: 0, bosses: 0, parses: [], raids: 0 });
   for (const w of Object.values(S.weeks)) for (const r of w.raids) {
-    if (!r.log) continue;
+    if (!r.log || isAlt(r)) continue;
     for (const [pid, x] of Object.entries(raidPoints(r))) { const s = S0(pid); s.pts += x.pts; s.kills += x.kills; s.bosses += r.log.kills.length; s.raids++; }
     for (const x of Object.values(r.log.players)) { const p = playerByLogName(x.name); if (p) S0(p.id).parses.push(...x.parses); }
   }
@@ -3153,7 +3228,7 @@ function logLine(r) {
   return `<div class="log-line">
     <input type="text" id="log-${r.id}" placeholder="Paste the Warcraft Logs report link after the raid" style="flex:1;min-width:220px">
     <button class="btn small" data-act="fetchLog" data-raid="${r.id}">📊 Fetch log</button>
-    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key from the Log Analysis page.</span>' : ''}
+    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key in Settings → Warcraft Logs.</span>' : ''}
   </div>`;
 }
 ACT.fetchLog = async d => {
@@ -3238,7 +3313,7 @@ function matchLogToRaid(w, date, names) {
 async function findLogsWeek(wid, manual) {
   const w = S.weeks[wid];
   if (!w || LOGF.busy[wid]) return;
-  if (!WCLR.id) { if (manual) toast('Needs the Warcraft Logs API key from the Log Analysis page'); return; }
+  if (!WCLR.id) { if (manual) toast('Needs the Warcraft Logs API key in Settings → Warcraft Logs'); return; }
   LOGF.busy[wid] = true; if (manual) render();
   const added = [], errs = [];
   try {
@@ -3311,9 +3386,34 @@ function logsCard() {
         <span class="small ${g ? '' : 'muted'}">${g ? '✓ guild found' : (st.wclGuild ? 'not a guild link' : "Topform's guild page on Warcraft Logs. Logs must be uploaded with the guild Topform chosen.")}</span></span>
       <label>#logs address</label><span><input type="text" value="${esc(st.logsProxy || '')}" data-chg="setting" data-f="logsProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px">
         <span class="small muted">the Cloudflare Worker with the Discord bot that reads the #logs channel (see the To-do tab)</span></span>
+      <label>API key</label><span>
+        <input type="text" id="wcl-id" autocomplete="off" placeholder="Client ID" style="min-width:200px">
+        <input type="password" id="wcl-secret" autocomplete="new-password" placeholder="Client secret" style="min-width:200px">
+        <button class="btn small" data-act="saveWclKey">Save key</button>
+        ${WCLR.id ? '<button class="btn small ghost" data-act="removeWclKey">Remove</button>' : ''}
+        <span class="small ${WCLR.id ? '' : 'muted'}">${WCLR.id ? '✓ key saved' : 'Needed for bosses, points and parses. Create a client at warcraftlogs.com/api/clients (any name, redirect URL e.g. https://niko6778.github.io).'}</span></span>
     </div>
   </div>`;
 }
+// Warcraft Logs-nøglen gemmes i den fælles database under /wcl (kun raid leaders kan læse den), ellers kun i denne browser
+ACT.saveWclKey = async () => {
+  const id = ($('wcl-id').value || '').trim(), secret = ($('wcl-secret').value || '').trim();
+  if (!id || !secret) return toast('Fill in both Client ID and Client secret from warcraftlogs.com/api/clients');
+  const key = { clientId: id, clientSecret: secret };
+  if (CLOUD.enabled && CLOUD.user) {
+    try { await firebase.database().ref('wcl').set(key); WCLR.id = id; WCLR.secret = secret; WCLR.keyState = 'ok'; WCLR.token = null; render(); return toast('Warcraft Logs key saved for all raid leaders'); }
+    catch (e) { /* fx regler der ikke tillader /wcl – gem i browseren i stedet */ }
+  }
+  try { localStorage.setItem('wcl.key', JSON.stringify({ id, secret })); } catch (e) { /* ignorer */ }
+  WCLR.id = id; WCLR.secret = secret; WCLR.keyState = 'ok'; WCLR.token = null; render();
+  toast(CLOUD.enabled && CLOUD.user ? 'Could not save the key in the shared database, so it is saved in this browser only' : 'Warcraft Logs key saved in this browser');
+};
+ACT.removeWclKey = async () => {
+  if (!(await ask('Remove the Warcraft Logs API key?', 'Remove', true))) return;
+  if (CLOUD.enabled && CLOUD.user) { try { await firebase.database().ref('wcl').remove(); } catch (e) { /* ignorer */ } }
+  try { localStorage.removeItem('wcl.key'); } catch (e) { /* ignorer */ }
+  WCLR.id = ''; WCLR.secret = ''; WCLR.keyState = 'none'; WCLR.token = null; render();
+};
 
 // Tema
 (function initTheme() {

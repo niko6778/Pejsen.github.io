@@ -378,6 +378,9 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
 @media (max-width: 700px) {
   .topbar-inner { flex-wrap: wrap; gap: 10px; }
   .status-dot { display: none; }
+  .tabs { min-width: 0; max-width: 100%; }
+  .avail-table { display: block; overflow-x: auto; }
+  .tree-split { flex-wrap: wrap; }
 }
 /* ---------- To-do ---------- */
 .todo-add { gap: 8px; }
