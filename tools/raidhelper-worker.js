@@ -86,7 +86,10 @@ async function createSignup(env, raid, dry, nowMs = Date.now()) {
 
   // Kopiér det seneste event på samme ugedag
   let src = null, full = null;
-  for (const e of events.filter(e => e.local.weekday === raid.day).sort((a, b) => b.startTime - a.startTime)) {
+  // Kun events i raidets egen kanal (så fx et alt run samme ugedag ikke bliver kopieret); ellers alle
+  const sameDay = events.filter(e => e.local.weekday === raid.day);
+  const inChannel = sameDay.filter(e => String(e.channelId) === String(channel));
+  for (const e of (inChannel.length ? inChannel : sameDay).sort((a, b) => b.startTime - a.startTime)) {
     const r = await fetch(`${RH_API}/events/${e.id}`);
     full = r.ok ? await r.json().catch(() => null) : null;
     if (full && full.leaderId) { src = e; break; }

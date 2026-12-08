@@ -71,7 +71,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 
 // ---------- 2. Standard-indstillinger ----------
 const DEFAULT_SETTINGS = {
-  v: 10,          // version af indstillingerne (bruges til at opdatere ældre data)
+  v: 11,          // version af indstillingerne (bruges til at opdatere ældre data)
   teamName: 'My guild',
   resetDay: 3, // 3 = onsdag (EU reset). Raid-ugen løber fra reset-dag til dagen før næste reset.
   raidTime: '19:45', // fast starttid for raids
@@ -94,7 +94,7 @@ const DEFAULT_SETTINGS = {
     { id: 'hyjal',  name: 'Hyjal Summit',   size: 20, tanks: 2, healers: 4 },
     { id: 'ony',    name: "Onyxia's Lair",  size: 40, tanks: 4, healers: 10 },
   ],
-  fortyType: 'ony', // raid-typen for nye raids på 40-man-fanen
+  fortyType: 'barrow', // raid-typen for nye raids på fanen "Raider alt run"
   // 40-man raids (fanen "40-man") – bruges kun hvis raid-typen mangler
   forty: { size: 40, tanks: 4, healers: 10 },
   // Buffs der tjekkes på hvert roster. specs: tom = alle specs tæller. min = hvor mange af klassen der skal til.
@@ -411,6 +411,12 @@ function migrate(st) {
     // (8. dec.) "Alt run"-flaget på Barrow Deeps blev taget af igen
     set.v = 10;
   }
+  if (set.v < 11) {
+    // Fanen "Raider alt run" genbruger den gamle 40-man-fane: nye alt runs er Barrow Deeps
+    if ((set.raidTypes || []).some(t => t.id === 'barrow')) set.fortyType = 'barrow';
+    for (const t of set.raidTypes || []) delete t.alt;
+    set.v = 11;
+  }
 }
 // Hold-kategori ud fra raidets størrelse: '10', '20' eller null (40-man har ingen hold)
 const teamCat = r => (r.size <= 10 ? '10' : r.size <= 20 ? '20' : null);
@@ -509,10 +515,12 @@ function mergeEvents(events) {
 }
 function syncAll() { for (const w of [...Object.values(S.weeks), ...Object.values(S.forty.weeks)]) syncWeek(w); }
 // Et 40-man raid på en dato
+// Fanen "Raider alt run" (S.forty.weeks): egne raid-dage, egne Raid-Helper-signups og egne raids.
+// Den rører ikke main-raidene: egen lockout, tæller ikke i Attendance eller Points.
 function newFortyRaid(date) {
-  const f = S.settings.forty;
   const ty = (S.settings.raidTypes || []).find(t => t.id === S.settings.fortyType);
-  const r = newRaid(withType({ id: 't40', name: ty ? ty.name : '40-man', type: ty ? ty.id : '', size: f.size, tanks: f.tanks, healers: f.healers, lockout: '40' }), date);
+  const f = ty || S.settings.forty;
+  const r = newRaid(withType({ id: 'alt', name: 'Alt run', type: ty ? ty.id : '', size: f.size, tanks: f.tanks, healers: f.healers, lockout: 'alt' }), date);
   r.forty = true;
   return r;
 }
@@ -520,7 +528,7 @@ function newFortyRaid(date) {
 // Den aktive fane bestemmer, hvilke uger der vises: 20 & 10-man (S.weeks) eller 40-man (S.forty.weeks)
 const isForty = () => UI.tab === 'forty';
 const WK = () => (isForty() ? S.forty.weeks : S.weeks);
-const tabTag = () => (isForty() ? '40-man ' : ''); // til log-beskeder
+const tabTag = () => (isForty() ? 'Alt run ' : ''); // til log-beskeder
 function loadState() {
   try { const raw = localStorage.getItem(STORE_KEY); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
 }
@@ -535,7 +543,7 @@ window.addEventListener('beforeunload', saveNow);
 // Hele appens data
 let S = normalize(loadState());
 // Midlertidig tilstand for skærmen (gemmes ikke)
-const UI = { tab: (location.hash.slice(1) === 'forty' ? 'week' : location.hash.slice(1)) || 'week', weekId: resetOf(today()), autoWeek: true, fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
+const UI = { tab: location.hash.slice(1) || 'week', weekId: resetOf(today()), autoWeek: true, fortyWeekId: resetOf(today()), imp: null, playerFilter: '', undo: [], snap: null };
 // UI.wid = den viste uge på den aktive fane (hver fane husker sin egen uge)
 Object.defineProperty(UI, 'wid', {
   get() { return isForty() ? UI.fortyWeekId : UI.weekId; },
@@ -554,7 +562,8 @@ function relevantWeek() {
 // Alle uger findes bare: en uge oprettes automatisk, første gang den vises (aldrig uger i fortiden)
 function ensureWeek(wid) {
   if (WK()[wid] || wid < resetOf(today())) return;
-  createWeek(wid);
+  if (isForty()) S.forty.weeks[wid] = emptyWeek(); // alt run: tom uge – dage og raids kommer med import / Add raid day
+  else createWeek(wid);
   syncAll();
   UI.snap = JSON.stringify(S);
   save();
@@ -562,7 +571,7 @@ function ensureWeek(wid) {
 // Hold den automatiske uge opdateret, også hvis siden står åben hen over reset-dagen
 function followWeek() {
   if (!UI.autoWeek || UI.weekId === relevantWeek()) return;
-  UI.weekId = relevantWeek();
+  UI.weekId = UI.fortyWeekId = relevantWeek();
   if (UI.tab === 'week' && !UI.modal && !UI.imp) render();
 }
 setInterval(followWeek, 60000);
@@ -701,6 +710,12 @@ function findWeekEvent(wid, id) {
   }
   return null;
 }
+// Alt-run-signups: events i alt-run-kanalen (Settings → Raid-Helper), eller med "alt run" i titlen
+function isAltEvent(e) {
+  const ch = parseChannelLink(S.settings.rhAltChannel);
+  if (ch && String(e.channelId || '') === ch.channel) return true;
+  return /\balt[\s-]*runs?\b/i.test(e.title || '');
+}
 async function listWeekEvents(wid) {
   const ids = new Set();
   for (const d of (WK()[wid] || {}).days || []) { if (d.eventId) ids.add(d.eventId); for (const e of d.events || []) if (e.id) ids.add(e.id); }
@@ -711,14 +726,14 @@ async function listWeekEvents(wid) {
     const u = new URL(proxy);
     u.searchParams.set('start', start);
     u.searchParams.set('end', start + 7 * 86400 - 1);
-    const ch = parseChannelLink(S.settings.rhChannel);
+    const ch = parseChannelLink(isForty() ? S.settings.rhAltChannel : S.settings.rhChannel);
     if (ch) u.searchParams.set('channel', ch.channel);
     // Fejler listen (fx mangler SERVER_ID/RH_KEY i Worker'en), opdateres de importerede events alligevel
     try {
       const res = await fetch(u);
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
-      for (const e of j.events || j.postedEvents || []) if (e.id) ids.add(String(e.id));
+      for (const e of j.events || j.postedEvents || []) if (e.id && isAltEvent(e) === isForty()) ids.add(String(e.id));
     } catch (e) { RH.err[wid] = `event list: ${e.message}`; }
   }
   return [...ids];
@@ -743,14 +758,14 @@ async function rhSyncWeek(wid, manual) {
   RH.busy[wid] = false; RH.last[wid] = Date.now();
   if (failed.length) RH.err[wid] = `${failed.length} could not be read: ${failed[0].message}`;
   if (changed.length) commit(`Raid-Helper sync ${weekLabel(wid)}: ${changed.join(', ')}`);
-  else if (UI.tab === 'week' && UI.weekId === wid && !UI.modal && !UI.imp) render();
+  else if (['week', 'forty'].includes(UI.tab) && UI.wid === wid && !UI.modal && !UI.imp) render();
   if (manual) toast(changed.length ? `Updated ${changed.length} event${changed.length > 1 ? 's' : ''}` : failed.length ? 'Raid-Helper sync failed' : 'Already up to date');
 }
 // Kaldes efter hver visning og hvert minut: synk den viste uge, hvis det er længe siden
 function maybeAutoSync() {
-  if (UI.tab !== 'week' || document.hidden) return;
+  if (!['week', 'forty'].includes(UI.tab) || document.hidden) return;
   let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { cloudOk = false; }
-  const wid = UI.weekId, w = S.weeks[wid];
+  const wid = UI.wid, w = WK()[wid];
   if (!cloudOk || !w || wid < resetOf(today()) || RH.busy[wid]) return;
   if (Date.now() - (RH.last[wid] || 0) < RH_EVERY) return;
   const hasEvents = w.days.some(d => d.eventId || (d.events && d.events.length));
@@ -931,10 +946,10 @@ const reqBuffs = bs => bs.filter(b => !b.optional);
 function computeAttendance() {
   const units = [];
   const now = today();
-  const wids = [...new Set([...Object.keys(S.weeks), ...Object.keys(S.forty.weeks)])].sort();
+  const wids = Object.keys(S.weeks).sort(); // kun main-raids – "Raider alt run" tæller ikke
   for (const wid of wids) {
     const groups = {};
-    const all = [...((S.weeks[wid] && S.weeks[wid].raids) || []), ...((S.forty.weeks[wid] && S.forty.weeks[wid].raids) || [])];
+    const all = (S.weeks[wid] && S.weeks[wid].raids) || [];
     for (const r of all) {
       if (!(r.done || r.date < now)) continue;          // kun raids der er overstået / markeret færdige
       if (!r.signups.length && !r.roster.length) continue;
@@ -1104,9 +1119,9 @@ function autoTickTodos() {
 }
 function render() {
   try { autoTickTodos(); } catch (e) { /* CLOUD/WCLR ikke klar endnu */ }
-  if (UI.autoWeek) UI.weekId = relevantWeek();
+  if (UI.autoWeek) UI.weekId = UI.fortyWeekId = relevantWeek();
   let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { /* CLOUD ikke klar endnu */ }
-  if (UI.tab === 'week' && cloudOk) ensureWeek(UI.weekId);
+  if ((UI.tab === 'week' || UI.tab === 'forty') && cloudOk) ensureWeek(UI.wid);
   $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
@@ -1173,7 +1188,7 @@ function viewWeek() {
     + logsSection(wid, w)
     + discordSection(wid, w)
     + `<div class="row" style="justify-content:flex-end">${forty
-      ? `<button class="btn" data-act="addFortyRaid">＋ Add 40-man raid</button>`
+      ? `<button class="btn" data-act="addFortyRaid">＋ Add alt run raid</button>`
       : `<select data-chg="addRaid"><option value="">＋ Add raid…</option>${S.settings.raids.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>`}</div>`;
 }
 
@@ -1409,7 +1424,7 @@ function raidDaysSection(wid, w) {
   return `<section class="card">
     <div class="row" style="align-items:flex-start">
       <div><h3>Raid days</h3><p class="small muted" style="margin:4px 0 0">${isForty()
-        ? 'Import one or two Raid-Helper events per raid day – their signups are merged into one team, so a player who signed up in both counts once. The raid day and its 40-man raid are created when you import.'
+        ? 'Raider alt run has its own signups: import the alt-run Raid-Helper event here (or set the alt-run channel in Settings → Raid-Helper and it syncs by itself). The raid day and its raid are created when you import. Nothing on this tab affects the main raids, Attendance or Points.'
         : 'Signups come from Raid-Helper automatically – or import a day by hand.'} Numbers after + can play that role as off-spec.</p>
         ${wid >= resetOf(today()) ? `<div style="margin-top:4px">${syncLine(wid)}</div>` : ''}</div>
       <span class="spacer"></span>
@@ -1798,7 +1813,7 @@ function viewSettings() {
       <td><input type="number" value="${t.healers}" data-chg="typeField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
       <td><button class="btn small danger" data-act="delRaidType" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:12px">
-      <span class="small muted">New raids on the 40-man tab are</span>
+      <span class="small muted">New raids on the Raider alt run tab are</span>
       <select data-chg="setting" data-f="fortyType">${(st.raidTypes || []).map(t => `<option value="${t.id}" ${t.id === st.fortyType ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
     </div>
   </div>
@@ -1945,9 +1960,11 @@ function renderFortyDialog(d, imp) {
 // Ugen oprettes med alle skabelon-raids, hvis den mangler.
 function importFortyEvent(ev, date) {
   const wid = resetOf(date);
-  const w = S.weeks[wid] || createWeek(wid);
+  const alt = isForty();
+  const w = alt ? (S.forty.weeks[wid] = S.forty.weeks[wid] || emptyWeek()) : (S.weeks[wid] || createWeek(wid));
   let day = w.days.find(x => x.date === date);
   if (!day) { day = newDay(date); w.days.push(day); w.days.sort((a, b) => a.date.localeCompare(b.date)); }
+  if (alt && !w.raids.some(r => r.date === date)) w.raids.push(newFortyRaid(date));
   // Ældre dag med én import: gør den til et event, så den kan slås sammen med flere
   if (!day.events) day.events = day.signups.length ? [{ id: day.eventId, title: day.eventTitle, signups: day.signups, importedAt: day.importedAt }] : [];
   ensurePlayers(ev.signups);
@@ -2004,7 +2021,7 @@ const ACT = {
     try { localStorage.setItem('raidroster.theme', next); } catch (e) { /* ignorer */ }
   },
   weekNav(d) { UI.wid = addDays(UI.wid, +d.d); render(); },
-  weekToday() { UI.autoWeek = true; UI.weekId = relevantWeek(); render(); },
+  weekToday() { UI.autoWeek = true; UI.weekId = UI.fortyWeekId = relevantWeek(); render(); },
 
   // Import (på 40-man-fanen åbnes 40-man-dialogen)
   openImport(d) { UI.imp = { text: '', forDay: d.date || null, forty: true }; renderDialog(); },
@@ -2494,7 +2511,7 @@ const CHG = {
   setting(d, el) {
     const old = S.settings[d.f];
     S.settings[d.f] = d.num ? +el.value : el.value;
-    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', rhChannel: 'Raid-Helper channel', rhProxy: 'Raid-Helper event list address', wclGuild: 'Warcraft Logs guild page', logsProxy: '#logs address', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: '40-man raid type' }[d.f] || d.f;
+    const label = { teamName: 'Team name', resetDay: 'Reset day', raidTime: 'Raid time', firstWeek: 'First raid week', rhChannel: 'Raid-Helper channel', rhProxy: 'Raid-Helper event list address', wclGuild: 'Warcraft Logs guild page', logsProxy: '#logs address', benchBonus: 'Bench bonus', prioBonus: 'Prio bonus', earlierBonus: 'Raided earlier bonus', pointsPerBoss: 'Points per boss', benchFactor: 'Bench credit', buffWeight: 'Buff weight', teamWeight: 'Team preference', fortyType: 'Alt run raid type', rhAltChannel: 'Alt run signup channel' }[d.f] || d.f;
     const show = x => d.f === 'resetDay' ? DAYS[x] : d.f === 'fortyType' ? ((S.settings.raidTypes.find(t => t.id === x) || {}).name || x) : x;
     commit(`Settings: ${label} ${show(old)} → ${show(S.settings[d.f])}`);
   },
@@ -3046,6 +3063,7 @@ function raidHelperCard() {
     <p class="small muted" style="margin:0 0 10px">Signups for the shown week are fetched automatically (every 10 minutes while the page is open, or with <b>⟳ Sync Raid-Helper</b>). Events that are already imported always update. To find <i>new</i> events by themselves, the page needs the event list address below. Every raid is saved in the shared database, also old weeks, so Attendance and parses keep their history.</p>
     <div class="kv">
       <label>Signup channel</label><span><input type="text" value="${esc(st.rhChannel || '')}" data-chg="setting" data-f="rhChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">${ch ? 'only events from this channel' : 'Leave empty to use every channel – needed when signups are in more than one channel, like #raid-torsdag and #raid-mandag. Or paste one channel link (right-click the channel → Copy Link).'}</span></span>
+      <label>Alt run signup channel</label><span><input type="text" value="${esc(st.rhAltChannel || '')}" data-chg="setting" data-f="rhAltChannel" placeholder="https://discord.com/channels/…/…" style="min-width:320px"> <span class="small muted">the channel with the alt-run signups (right-click → Copy Link). Its events go to <b>Raider alt run</b> only. Events with "alt run" in the title go there too.</span></span>
       <label>Event list address</label><span><input type="text" value="${esc(st.rhProxy || '')}" data-chg="setting" data-f="rhProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px"> <span class="small muted">the Cloudflare Worker that holds the Raid-Helper API key</span></span>
     </div>
   </div>`;
