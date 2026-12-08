@@ -90,7 +90,7 @@ const DEFAULT_SETTINGS = {
   ],
   // Raid-typer: hvert raid i spillet har sin egen størrelse, roller og buff-krav (se buffs[].modes)
   raidTypes: [
-    { id: 'barrow', name: 'Barrow Deeps',   size: 10, tanks: 2, healers: 2, alt: true }, // alt: alt-run, påvirker ikke main-raids
+    { id: 'barrow', name: 'Barrow Deeps',   size: 10, tanks: 2, healers: 2 },
     { id: 'hyjal',  name: 'Hyjal Summit',   size: 20, tanks: 2, healers: 4 },
     { id: 'ony',    name: "Onyxia's Lair",  size: 40, tanks: 4, healers: 10 },
   ],
@@ -408,9 +408,7 @@ function migrate(st) {
     set.v = 9;
   }
   if (set.v < 10) {
-    // Barrow Deeps er et alt-run for sig selv (8. dec.): ingen indflydelse på main-holdenes raids
-    const bd = (set.raidTypes || []).find(t => t.id === 'barrow');
-    if (bd && bd.alt === undefined) bd.alt = true;
+    // (8. dec.) "Alt run"-flaget på Barrow Deeps blev taget af igen
     set.v = 10;
   }
 }
@@ -809,9 +807,6 @@ function findRaid(id) {
   return null;
 }
 const boxOf = r => (r.forty ? S.forty.weeks : S.weeks);
-// Alt-run (raid-type med "Alt run", fx Barrow Deeps): står for sig selv og påvirker ikke main-raidene –
-// ikke med i "Split 40-man", giver ikke "raided earlier"-bonus, og tæller ikke i attendance eller points.
-const isAlt = r => !!((S.settings.raidTypes || []).find(t => t.id === r.type) || {}).alt;
 // Raids der deler lockout-regler med r (samme uge, samme fane)
 function raidPool(wid, r) {
   const w = boxOf(r)[wid];
@@ -915,7 +910,7 @@ function arrangeGroups(r) {
 
 // Første raid tidligere samme uge, som spilleren er sat ind i (eller null)
 function earlierRaid(wid, r, pid) {
-  return raidPool(wid, r).find(x => x !== r && !isAlt(x) && x.date < r.date && x.roster.some(e => e.p === pid)) || null;
+  return raidPool(wid, r).find(x => x !== r && x.date < r.date && x.roster.some(e => e.p === pid)) || null;
 }
 function roleCounts(r) {
   const c = { Tank: 0, Healer: 0, Melee: 0, Ranged: 0 };
@@ -942,7 +937,6 @@ function computeAttendance() {
     const all = [...((S.weeks[wid] && S.weeks[wid].raids) || []), ...((S.forty.weeks[wid] && S.forty.weeks[wid].raids) || [])];
     for (const r of all) {
       if (!(r.done || r.date < now)) continue;          // kun raids der er overstået / markeret færdige
-      if (isAlt(r)) continue;                            // alt-runs tæller ikke
       if (!r.signups.length && !r.roster.length) continue;
       (groups[r.lockout] = groups[r.lockout] || []).push(r);
     }
@@ -985,7 +979,7 @@ function autofill(wid, r) {
   const roster = r.roster.slice();
   const taken = new Set(roster.map(e => e.p));
   // Spillere der er i et raid tidligere samme uge (fx torsdag) prioriteres i de senere raids (fx mandag)
-  const earlier = new Set(raidPool(wid, r).filter(x => x !== r && !isAlt(x) && x.date < r.date).flatMap(x => x.roster.map(e => e.p)));
+  const earlier = new Set(raidPool(wid, r).filter(x => x !== r && x.date < r.date).flatMap(x => x.roster.map(e => e.p)));
   // Hold-præference (Players-fanen): plus i det foretrukne raid, minus i de andre raids med samme lockout
   // (fx foretrækker 10-man B → trækkes ned i 10-man A). Roller kommer altid først, og en manglende buff
   // vejer "Buff weight" – så er Team preference lavere end den, vinder det optimale setup.
@@ -1240,7 +1234,7 @@ async function splitFrom40(wid, r40) {
   const t20 = S.settings.teams['20'] || [];
   const twenties = w.raids.filter(r => r.size > 10 && r.size <= 20).sort((a, b) => t20.indexOf(a.team) - t20.indexOf(b.team));
   const t10 = S.settings.teams['10'] || [];
-  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && !isAlt(r) && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
+  const tensOf = r20 => w.raids.filter(r => r.size <= 10 && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
   const all = [...twenties, ...twenties.flatMap(tensOf)];
   const filled = all.filter(r => r.roster.length);
   if (filled.length && !await ask(`Replace the rosters of ${filled.map(r => r.name).join(', ')} with a split of the 40-man roster?`, 'Split')) return;
@@ -1287,7 +1281,7 @@ function raidTree(wid, raids) {
       <span class="tree-arrow">↓</span>
       <button class="btn primary" data-act="splitFrom40" data-raid="${forties[0].id}" ${canSplit ? '' : 'disabled'}
         title="${canSplit ? 'Fill the 20-man and 10-man raids with the players from the 40-man roster' : 'Make the 40-man roster first (Auto-fill on the 40-man raid)'}">Split 40-man into 20s and 10s</button>
-      <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, ${tens.some(r => !isAlt(r)) ? 'and each 20-man fills its 10-mans the same way' : 'not the alt runs'} – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
+      <span class="small muted">The 40-man roster fills the raids left to right, earliest signup first: ${twenties.map(r => esc(r.name)).join(', then ') || 'the 20-mans'}, and each 20-man fills its 10-mans the same way – each raid gets its tanks, healers and buffs first. Teams and Prio are used.</span>
       <button class="btn danger" data-act="clearAllRosters" ${clearable ? '' : 'disabled'} title="${clearable ? 'Empty the rosters of all raids in this week that have not been played yet' : 'All raids in this week are over (or have no players)'}">Clear all rosters</button>
     </div>` : '';
   // Under-faner: 40-man | 20-man A (med 10-man A og AA) | 20-man B (med 10-man B og BB) | øvrige raids
@@ -1298,7 +1292,7 @@ function raidTree(wid, raids) {
       ${kids.length ? `<div class="tree-kids">${kids.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` : ''}
     </div>`;
   };
-  const kidsOf = r20 => tens.filter(r => !isAlt(r) && r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
+  const kidsOf = r20 => tens.filter(r => r.team && teamParent(r.team) === r20.team).sort((a, b) => t10.indexOf(a.team) - t10.indexOf(b.team));
   for (const r20 of twenties) kidsOf(r20).forEach(r => used.add(r));
   const rest = raids.filter(r => !used.has(r));
   const tabs = [];
@@ -1307,7 +1301,7 @@ function raidTree(wid, raids) {
   if (rest.length) tabs.push({ id: 'rest', list: rest, html: () => `<div class="tree-kids">${rest.map(r => `<div class="tree-kid">${raidCard(wid, r)}</div>`).join('')}</div>` });
   if (!tabs.length) return '';
   const cur = tabs.find(t => t.id === UI.raidTab) || tabs[0];
-  const label = t => t.id === 'rest' ? (t.list.every(isAlt) ? 'Alt runs' : 'Other raids') : t.list.map(r => esc(r.name)).join(' · ');
+  const label = t => t.id === 'rest' ? 'Other raids' : t.list.map(r => esc(r.name)).join(' · ');
   const fill = t => { const n = t.list.reduce((s, r) => s + r.roster.length, 0), m = t.list.reduce((s, r) => s + r.size, 0); return `<span class="mono">${n}/${m}</span>`; };
   return `<nav class="raid-tabs">${tabs.map(t => `<button class="${t === cur ? 'active' : ''}" data-act="raidTab" data-id="${esc(t.id)}">${label(t)} ${fill(t)}</button>`).join('')}</nav>
   <div class="raid-tree">${cur.html()}</div>`;
@@ -1796,13 +1790,12 @@ function viewSettings() {
     <div class="row" style="margin-bottom:10px"><h3>Raid types</h3><span class="spacer"></span><button class="btn small" data-act="addRaidType">＋ Add raid</button></div>
     <p class="small muted" style="margin-top:0">One row per raid in the game. Each raid type has its own size and roles, and its own buffs in the table below.
       Changes apply to new raids and when you pick a raid type on a raid card.</p>
-    <table><thead><tr><th>Raid</th><th>Size</th><th>Tanks</th><th>Healers</th><th title="An alt run stands on its own: not filled by Split 40-man, gives no 'raided earlier' bonus, and does not count in Attendance or Points">Alt run</th><th></th></tr></thead>
+    <table><thead><tr><th>Raid</th><th>Size</th><th>Tanks</th><th>Healers</th><th></th></tr></thead>
     <tbody>${(st.raidTypes || []).map((t, i) => `<tr>
       <td><input type="text" value="${esc(t.name)}" data-chg="typeField" data-i="${i}" data-f="name"></td>
       <td><input type="number" value="${t.size}" data-chg="typeField" data-i="${i}" data-f="size" data-num="1" style="width:70px"></td>
       <td><input type="number" value="${t.tanks}" data-chg="typeField" data-i="${i}" data-f="tanks" data-num="1" style="width:60px"></td>
       <td><input type="number" value="${t.healers}" data-chg="typeField" data-i="${i}" data-f="healers" data-num="1" style="width:60px"></td>
-      <td style="text-align:center"><input type="checkbox" ${t.alt ? 'checked' : ''} data-chg="typeAlt" data-i="${i}" title="Alt run: does not affect the main raids"></td>
       <td><button class="btn small danger" data-act="delRaidType" data-i="${i}">Delete</button></td></tr>`).join('')}</tbody></table>
     <div class="row" style="margin-top:12px">
       <span class="small muted">New raids on the 40-man tab are</span>
@@ -2521,11 +2514,6 @@ const CHG = {
     S.settings.teams[d.cat] = [...new Set(el.value.split(',').map(s => s.trim()).filter(Boolean))];
     commit(`Settings: ${d.cat}-man teams ${old || 'none'} → ${S.settings.teams[d.cat].join(', ') || 'none'}`);
   },
-  typeAlt(d, el) {
-    const t = S.settings.raidTypes[+d.i];
-    t.alt = el.checked;
-    commit(`Raid type ${t.name}: ${t.alt ? 'alt run (does not affect the main raids)' : 'main raid'}`);
-  },
   typeField(d, el) {
     const t = S.settings.raidTypes[+d.i];
     const old = t[d.f];
@@ -3202,7 +3190,7 @@ function logStats() {
   const st = {};
   const S0 = pid => (st[pid] = st[pid] || { pts: 0, kills: 0, bosses: 0, parses: [], raids: 0 });
   for (const w of Object.values(S.weeks)) for (const r of w.raids) {
-    if (!r.log || isAlt(r)) continue;
+    if (!r.log) continue;
     for (const [pid, x] of Object.entries(raidPoints(r))) { const s = S0(pid); s.pts += x.pts; s.kills += x.kills; s.bosses += r.log.kills.length; s.raids++; }
     for (const x of Object.values(r.log.players)) { const p = playerByLogName(x.name); if (p) S0(p.id).parses.push(...x.parses); }
   }
