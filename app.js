@@ -2912,7 +2912,7 @@ function startCloud() {
       CLOUD.officersError = /permission/i.test(err.message) ? 'rules' : err.message;
       if (UI.tab === 'settings') safeRender();
     });
-    watchWclKey(); // Warcraft Logs-nøglen fra Log Analysis
+    watchWclKey(); // Warcraft Logs-nøglen fra Settings
     CLOUD.ref = firebase.database().ref('roster');
     CLOUD.ref.on('value', snap => {
       const v = snap.val();
@@ -3023,7 +3023,7 @@ function accessCard() {
 }
 
 // ---------- 9. Warcraft Logs: bosser pr. spiller (attendance) og parses ----------
-// Bruger den fælles API-nøgle, som Log Analysis gemmer i Firebase under /wcl (kun raid leaders kan læse den).
+// Bruger den fælles API-nøgle, som Settings → Warcraft Logs gemmer i Firebase under /wcl (kun raid leaders kan læse den).
 // Pr. raid indsætter man linket til loggen; så hentes hvilke bosser hver spiller var med til at dræbe og deres parses.
 const WCLR = { id: '', secret: '', token: null, exp: 0, host: '', keyState: 'none' };
 function loadWclKey() {
@@ -3047,7 +3047,7 @@ function parseWclLink(text) {
   return { host: host.split('.').length > 2 ? host : 'www.' + host, code: m[2] };
 }
 async function wclQuery(host, query, variables) {
-  if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it on the Log Analysis page.');
+  if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it in Settings → Warcraft Logs.');
   if (!WCLR.token || WCLR.host !== host || Date.now() > WCLR.exp - 60000) {
     const res = await fetch(`https://${host}/oauth/token`, {
       method: 'POST',
@@ -3153,7 +3153,7 @@ function logLine(r) {
   return `<div class="log-line">
     <input type="text" id="log-${r.id}" placeholder="Paste the Warcraft Logs report link after the raid" style="flex:1;min-width:220px">
     <button class="btn small" data-act="fetchLog" data-raid="${r.id}">📊 Fetch log</button>
-    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key from the Log Analysis page.</span>' : ''}
+    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key in Settings → Warcraft Logs.</span>' : ''}
   </div>`;
 }
 ACT.fetchLog = async d => {
@@ -3238,7 +3238,7 @@ function matchLogToRaid(w, date, names) {
 async function findLogsWeek(wid, manual) {
   const w = S.weeks[wid];
   if (!w || LOGF.busy[wid]) return;
-  if (!WCLR.id) { if (manual) toast('Needs the Warcraft Logs API key from the Log Analysis page'); return; }
+  if (!WCLR.id) { if (manual) toast('Needs the Warcraft Logs API key in Settings → Warcraft Logs'); return; }
   LOGF.busy[wid] = true; if (manual) render();
   const added = [], errs = [];
   try {
@@ -3311,9 +3311,34 @@ function logsCard() {
         <span class="small ${g ? '' : 'muted'}">${g ? '✓ guild found' : (st.wclGuild ? 'not a guild link' : "Topform's guild page on Warcraft Logs. Logs must be uploaded with the guild Topform chosen.")}</span></span>
       <label>#logs address</label><span><input type="text" value="${esc(st.logsProxy || '')}" data-chg="setting" data-f="logsProxy" placeholder="https://topform-raidhelper.….workers.dev" style="min-width:320px">
         <span class="small muted">the Cloudflare Worker with the Discord bot that reads the #logs channel (see the To-do tab)</span></span>
+      <label>API key</label><span>
+        <input type="text" id="wcl-id" autocomplete="off" placeholder="Client ID" style="min-width:200px">
+        <input type="password" id="wcl-secret" autocomplete="new-password" placeholder="Client secret" style="min-width:200px">
+        <button class="btn small" data-act="saveWclKey">Save key</button>
+        ${WCLR.id ? '<button class="btn small ghost" data-act="removeWclKey">Remove</button>' : ''}
+        <span class="small ${WCLR.id ? '' : 'muted'}">${WCLR.id ? '✓ key saved' : 'Needed for bosses, points and parses. Create a client at warcraftlogs.com/api/clients (any name, redirect URL e.g. https://niko6778.github.io).'}</span></span>
     </div>
   </div>`;
 }
+// Warcraft Logs-nøglen gemmes i den fælles database under /wcl (kun raid leaders kan læse den), ellers kun i denne browser
+ACT.saveWclKey = async () => {
+  const id = ($('wcl-id').value || '').trim(), secret = ($('wcl-secret').value || '').trim();
+  if (!id || !secret) return toast('Fill in both Client ID and Client secret from warcraftlogs.com/api/clients');
+  const key = { clientId: id, clientSecret: secret };
+  if (CLOUD.enabled && CLOUD.user) {
+    try { await firebase.database().ref('wcl').set(key); WCLR.id = id; WCLR.secret = secret; WCLR.keyState = 'ok'; WCLR.token = null; render(); return toast('Warcraft Logs key saved for all raid leaders'); }
+    catch (e) { /* fx regler der ikke tillader /wcl – gem i browseren i stedet */ }
+  }
+  try { localStorage.setItem('wcl.key', JSON.stringify({ id, secret })); } catch (e) { /* ignorer */ }
+  WCLR.id = id; WCLR.secret = secret; WCLR.keyState = 'ok'; WCLR.token = null; render();
+  toast(CLOUD.enabled && CLOUD.user ? 'Could not save the key in the shared database, so it is saved in this browser only' : 'Warcraft Logs key saved in this browser');
+};
+ACT.removeWclKey = async () => {
+  if (!(await ask('Remove the Warcraft Logs API key?', 'Remove', true))) return;
+  if (CLOUD.enabled && CLOUD.user) { try { await firebase.database().ref('wcl').remove(); } catch (e) { /* ignorer */ } }
+  try { localStorage.removeItem('wcl.key'); } catch (e) { /* ignorer */ }
+  WCLR.id = ''; WCLR.secret = ''; WCLR.keyState = 'none'; WCLR.token = null; render();
+};
 
 // Tema
 (function initTheme() {
