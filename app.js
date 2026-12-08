@@ -193,10 +193,21 @@ const CLAUDE_TODOS_2 = [
   '#logs: create a Discord bot (discord.com/developers → New Application → Bot), turn on Message Content Intent, invite it to the server with View Channel + Read Message History on #logs, and add DISCORD_BOT and LOGS_CHANNEL_ID to the Cloudflare Worker – then paste the Worker address in Settings → Warcraft Logs → #logs address',
   'Leave Settings → Raid-Helper → Signup channel empty: signups are in both #raid-torsdag and #raid-mandag',
 ];
+// Runde 3 (8. dec.): funktionstest – ting der skal tjekkes, når opsætningen er lavet
+const CLAUDE_TODOS_3 = [
+  'After saving the Warcraft Logs API key: check that it says "saved for all raid leaders". If it says "this browser only", the Firebase rules must let raid leaders write /wcl',
+  'After the Worker is set up: open the Worker address + /signup?day=thu and + /logs in the browser and check that neither shows an "error"',
+];
 function seedTodos(st) {
   const at = Date.now();
   if (st.todoSeed < 1) { for (const text of CLAUDE_TODOS) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 1; }
   if (st.todoSeed < 2) { for (const text of CLAUDE_TODOS_2) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false }); st.todoSeed = 2; }
+  if (st.todoSeed < 3) {
+    // "Log Analysis"-siden blev aldrig lavet – nøglen gemmes nu i Settings → Warcraft Logs
+    for (const t of st.todos) if (/Log Analysis page/.test(t.text)) t.text = 'Save the Warcraft Logs API key in Settings → Warcraft Logs (create a client at warcraftlogs.com/api/clients)';
+    for (const text of CLAUDE_TODOS_3) st.todos.push({ id: uid(), text, for: 'Site owner', by: 'Claude', at, done: false });
+    st.todoSeed = 3;
+  }
 }
 
 function normalize(s) {
@@ -1040,7 +1051,32 @@ function benchList(wid, r) {
 
 
 // ---------- 6. Visninger ----------
+// Opsætnings-to-do'er krydses selv af, når siden kan se at de er lavet (de fjernes aldrig igen af sig selv)
+const AUTO_TODOS = [
+  [/Cloudflare Worker for Raid-Helper/, () => !!S.settings.rhProxy],
+  [/Discord link to the signup channel/, () => true], // erstattet af "Leave … Signup channel empty"
+  [/Leave Settings → Raid-Helper → Signup channel empty/, () => !S.settings.rhChannel],
+  [/webhook on #roster/, () => !!S.settings.discordHook],
+  [/guild page from warcraftlogs\.com/, () => !!parseGuildLink(S.settings.wclGuild)],
+  [/Save the Warcraft Logs API key/, () => !!WCLR.id],
+  [/^#logs: create a Discord bot/, () => !!S.settings.logsProxy],
+  [/other raid leaders to sign in/, () => !!CLOUD.officers && Object.values(CLOUD.officers).filter(Boolean).length >= 2],
+];
+function autoTickTodos() {
+  if (CLOUD.enabled && !CLOUD.ready) return; // vent til den fælles database er hentet
+  let n = 0;
+  for (const t of S.todos) {
+    if (t.done || t.by !== 'Claude') continue;
+    const rule = AUTO_TODOS.find(([re]) => re.test(t.text));
+    let ok = false; try { ok = rule && rule[1](); } catch (e) { /* ikke klar endnu */ }
+    if (!ok) continue;
+    t.done = true; t.doneBy = 'the page (set up)'; t.doneAt = Date.now(); n++;
+    log(`To-do done (set up): ${t.text}`);
+  }
+  if (n) save();
+}
 function render() {
+  try { autoTickTodos(); } catch (e) { /* CLOUD/WCLR ikke klar endnu */ }
   if (UI.autoWeek) UI.weekId = relevantWeek();
   let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { /* CLOUD ikke klar endnu */ }
   if (UI.tab === 'week' && cloudOk) ensureWeek(UI.weekId);
