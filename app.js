@@ -2984,8 +2984,15 @@ const compBase = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${key.sp
 const compName = key => ((S.comp.names || {})[key] || '').trim();
 const compLabel = key => compName(key) || compBase(key);
 const compShort = key => compName(key) || (key === '40' ? '40' : compCat(key) + key.split(':')[1]);
+// 10-mands hold har en ekstra "gruppe" til sidst: bænken med plads til COMP_BENCH spillere.
+// En bænket spiller hører stadig til holdet (kan ikke være på et andet 10-mands hold), men tæller ikke i rollerne og buffs.
+const COMP_BENCH = 2;
+const compGroups = key => +compCat(key) / 5;
+const compHasBench = key => compCat(key) === '10';
+const compIsBench = (key, g) => compHasBench(key) && g === compGroups(key);
+const compCap = (key, g) => (compIsBench(key, g) ? COMP_BENCH : 5);
 function compTeam(key) {
-  const n = +compCat(key) / 5;
+  const n = compGroups(key) + (compHasBench(key) ? 1 : 0);
   const T = S.comp.teams[key] = S.comp.teams[key] || [];
   while (T.length < n) T.push([]);
   return T;
@@ -3003,7 +3010,7 @@ function compSpec(e) {
   const p = S.players[e.p] || {};
   return e.s && CLASSES[p.cls] && CLASSES[p.cls][e.s] ? e.s : p.spec;
 }
-const compMembers = key => compTeam(key).flat();
+const compMembers = key => compTeam(key).slice(0, compGroups(key)).flat();
 // Hvor står spilleren i en given størrelse? { key, g, i } eller null
 function compFind(cat, pid) {
   for (const key of Object.keys(S.comp.teams)) {
@@ -3059,7 +3066,7 @@ function compPool(cat) {
     .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
   const free = all.filter(p => !compFind(cat, p.id)).length;
   const badges = p => COMP_SIZES.map(c => compFind(c, p.id)).filter(Boolean)
-    .map(l => `<span class="tag ${compCat(l.key) === cat ? 'here' : ''}" title="On ${esc(compLabel(l.key))}">${esc(compShort(l.key))}</span>`).join('');
+    .map(l => { const b = compIsBench(l.key, l.g); return `<span class="tag ${compCat(l.key) === cat ? 'here' : ''}" title="${b ? 'Bench on' : 'On'} ${esc(compLabel(l.key))}">${esc(compShort(l.key))}${b ? ' bench' : ''}</span>`; }).join('');
   const byRole = ROLES.map(role => {
     const ps = list.filter(p => (p.cls && p.spec ? roleOf(p.cls, p.spec) : 'Ranged') === role);
     if (!ps.length) return '';
@@ -3086,8 +3093,8 @@ function compCard(key) {
   const n = r.roster.length;
   const bs = buffStatus(r), need = reqBuffs(bs), okB = need.filter(b => b.ok).length;
   const src = compSources(key);
-  const groups = T.map((members, g) => `<div class="group" data-comp-drop="${esc(key)}" data-g="${g}">
-      <div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
+  const groupHtml = (members, g) => `<div class="group ${compIsBench(key, g) ? 'comp-bench' : ''}" data-comp-drop="${esc(key)}" data-g="${g}">
+      <div class="label"><span>${compIsBench(key, g) ? 'Bench' : `Group ${g + 1}`}</span><span>${members.length}/${compCap(key, g)}</span></div>
       ${members.map((e, i) => {
         const p = S.players[e.p] || {};
         const s = compSpec(e);
@@ -3098,7 +3105,9 @@ function compCard(key) {
         const tank = s && roleOf(p.cls, s) === 'Tank' ? '<span class="tag tank">Tank</span>' : '';
         return chip(e.p, p.cls, s, `<span class="name">${esc(p.name)}</span>${specSel}${tank}<button class="x" data-act="compRemove" data-key="${esc(key)}" data-g="${g}" data-i="${i}" title="Remove">✕</button>`,
           '', `draggable="true" data-comp-drag="team" data-key="${esc(key)}" data-g="${g}" data-i="${i}" data-p="${esc(e.p)}"`);
-      }).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(Math.max(0, 5 - members.length))}</div>`).join('');
+      }).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(Math.max(0, compCap(key, g) - members.length))}</div>`;
+  const groups = T.slice(0, compGroups(key)).map(groupHtml).join('');
+  const bench = compHasBench(key) ? groupHtml(T[compGroups(key)], compGroups(key)) : '';
   // Kun de manglende nødvendige buffs vises, så kortene er til at overskue. Resten står i hover-teksten.
   const missing = need.filter(b => !b.ok);
   const buffTitle = bs.map(b => `${b.ok ? '✓' : b.optional ? '○' : '✗'} ${b.label}${b.min > 1 ? ` ${b.n}/${b.min}` : ''}`).join('\n');
@@ -3112,10 +3121,11 @@ function compCard(key) {
       <span class="pill ${okB === need.length ? 'ok' : 'warn'}" title="${esc(buffTitle)}">${okB}/${need.length} buffs</span>
       <span class="spacer"></span>
       ${src.length ? `<button class="btn small" data-act="compFillFrom" data-key="${esc(key)}" title="Put the players from ${esc(src.map(compLabel).join(' and '))} into this team, group by group">Fill from ${esc(src.map(compShort).join(' + '))}</button>` : ''}
-      <button class="btn small" data-act="compClear" data-key="${esc(key)}" ${n ? '' : 'disabled'}>Clear</button>
+      <button class="btn small" data-act="compClear" data-key="${esc(key)}" ${T.flat().length ? '' : 'disabled'}>Clear</button>
     </div>
     <div class="team-roles small">${ROLES.map(x => roleIcon(x, `<b>${counts[x]}</b>`)).join('')}</div>
     <div class="groups">${groups}</div>
+    ${bench}
     ${buffs ? `<div class="buffs">${buffs}</div>` : ''}
   </section>`;
 }
@@ -3129,11 +3139,11 @@ function compDrop(src, key, g, onto) {
   const from = src.key && compCat(src.key) === cat ? { key: src.key, g: +src.g, i: +src.i } : compFind(cat, pid);
   const entry = from ? S.comp.teams[from.key][from.g][from.i] : { p: pid, s: (src.key && src.s) || S.players[pid].spec };
   // Fra listen ind i en gruppe med plads: sæt bare ind. Ellers byttes der med spilleren man slipper på.
-  const other = onto != null && (from || dst.length >= 5) ? dst[onto] : null;
+  const other = onto != null && (from || dst.length >= compCap(key, g)) ? dst[onto] : null;
   if (other && other.p === pid) return;
   const sameGroup = from && from.key === key && from.g === g;
   if (sameGroup && !other) return;
-  if (!other && dst.length >= 5) return toast(`Group ${g + 1} is full – drop onto a player to swap`);
+  if (!other && dst.length >= compCap(key, g)) return toast(`${compIsBench(key, g) ? 'The bench' : `Group ${g + 1}`} is full – drop onto a player to swap`);
   let msg = '';
   if (other && from) { // byt plads
     S.comp.teams[from.key][from.g][from.i] = other;
@@ -3201,7 +3211,7 @@ Object.assign(ACT, {
   // 20-mands hold fra dets 10-mands hold (eller 40-mands fra 20-mands holdene), gruppe for gruppe
   async compFillFrom(d) {
     const key = d.key, cat = compCat(key);
-    const groups = compSources(key).flatMap(k => compTeam(k).map(g => g.map(e => ({ ...e }))));
+    const groups = compSources(key).flatMap(k => compTeam(k).slice(0, compGroups(k)).map(g => g.map(e => ({ ...e })))); // bænken kommer ikke med
     if (!groups.flat().length) return toast(`${compSources(key).map(compLabel).join(' and ')} are empty`);
     if (compMembers(key).length && !await ask(`Replace ${compLabel(key)} with the players from ${compSources(key).map(compLabel).join(' and ')}?`, 'Replace')) return;
     const moved = [];
@@ -3209,7 +3219,7 @@ Object.assign(ACT, {
       const l = compFind(cat, e.p);
       if (l && l.key !== key) { S.comp.teams[l.key][l.g].splice(l.i, 1); moved.push(pName(e.p)); }
     }
-    S.comp.teams[key] = groups.slice(0, +cat / 5);
+    S.comp.teams[key] = groups.slice(0, compGroups(key));
     compTeam(key);
     commit();
     if (moved.length) toast(`Moved from the other ${cat}-man team: ${moved.join(', ')}`);

@@ -435,5 +435,6 @@ main#view.wide { max-width: 1560px; }
 .comp-20 .groups { grid-template-columns: repeat(2, 1fr); }
 .comp-40 .groups { grid-template-columns: repeat(4, 1fr); }
 .comp-team .groups { margin-top: 10px; }
+.comp-team .comp-bench { margin-top: 10px; border-style: dashed; background: none; }
 @media (max-width: 1100px) { .comp-40 .groups, .comp-10 { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 900px) { .comp-cols { grid-template-columns: repeat(2, 1fr); } .comp-20 { grid-template-columns: 1fr; } }
