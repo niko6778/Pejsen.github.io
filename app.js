@@ -2979,8 +2979,11 @@ function compTeamKeys(cat) {
   const names = (S.settings.teams[cat] || []).filter(Boolean);
   return (names.length ? names : cat === '10' ? ['A', 'AA', 'B', 'BB'] : ['A', 'B']).map(t => cat + ':' + t);
 }
-const compLabel = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${key.split(':')[1]}`);
-const compShort = key => (key === '40' ? '40' : compCat(key) + key.split(':')[1]);
+const compBase = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${key.split(':')[1]}`);
+// Holdene kan omdøbes på fanen (S.comp.names) – det ændrer ikke holdene i Settings
+const compName = key => ((S.comp.names || {})[key] || '').trim();
+const compLabel = key => compName(key) || compBase(key);
+const compShort = key => compName(key) || (key === '40' ? '40' : compCat(key) + key.split(':')[1]);
 function compTeam(key) {
   const n = +compCat(key) / 5;
   const T = S.comp.teams[key] = S.comp.teams[key] || [];
@@ -2988,7 +2991,7 @@ function compTeam(key) {
   return T;
 }
 function normalizeComp(c, players) {
-  const out = { teams: {} };
+  const out = { teams: {}, names: { ...((c && c.names) || {}) } };
   for (const [key, groups] of Object.entries((c && c.teams) || {})) {
     if (!Array.isArray(groups)) continue;
     out.teams[key] = groups.map(g => (Array.isArray(g) ? g : []).filter(e => e && players[e.p]).slice(0, 5));
@@ -3041,10 +3044,8 @@ function viewComp() {
     <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
   </div>
   <nav class="raid-tabs">${COMP_SIZES.map(c => `<button class="${c === cat ? 'active' : ''}" data-act="compTab" data-id="${c}">${tabName[c]} <span class="mono">${fill(c)}</span></button>`).join('')}</nav>
-  <div class="comp-layout">
-    ${compPool(cat)}
-    <div class="comp-teams comp-${cat}">${keys.map(compCard).join('')}</div>
-  </div>
+  <div class="comp-teams comp-${cat}">${keys.map(compCard).join('')}</div>
+  ${compPool(cat)}
   <p class="small muted">Drag players from the list into a group, between groups and teams, or back to the list to take them out. Drop onto a player to swap. A player can be on one ${cat}-man team only – dragging them to another ${cat}-man team moves them – but can also be on a team of each other size.</p>`;
 }
 
@@ -3062,16 +3063,20 @@ function compPool(cat) {
   const byRole = ROLES.map(role => {
     const ps = list.filter(p => (p.cls && p.spec ? roleOf(p.cls, p.spec) : 'Ranged') === role);
     if (!ps.length) return '';
-    return `<div class="label comp-role">${roleIcon(role)} ${ROLE_LABEL[role]} <span>${ps.length}</span></div>
+    return `<div class="comp-col"><div class="label comp-role">${roleIcon(role)} ${ROLE_LABEL[role]} <span>${ps.length}</span></div>
       ${ps.map(p => chip(p.id, p.cls, p.spec, `<span class="name">${esc(p.name)}</span><span class="spec">${esc(shortSpec(p.spec || ''))}</span>${badges(p)}`,
-        compFind(cat, p.id) ? 'used' : '', `draggable="true" data-comp-drag="pool" data-p="${esc(p.id)}"`)).join('')}`;
+        compFind(cat, p.id) ? 'used' : '', `draggable="true" data-comp-drag="pool" data-p="${esc(p.id)}"`)).join('')}</div>`;
   }).join('');
-  return `<aside class="card comp-pool" data-comp-pool="1">
-    <div class="row" style="margin-bottom:8px"><h3>Players</h3><span class="pill">${free} free</span></div>
-    <input type="text" placeholder="Search…" value="${esc(UI.compFilter || '')}" data-chg="compFilter" style="width:100%;margin-bottom:6px">
-    <label class="small muted comp-hide"><input type="checkbox" ${hide ? 'checked' : ''} data-chg="compHide"> Hide players already on a ${cat}-man team</label>
-    ${byRole || `<p class="small muted">${Object.keys(S.players).length ? 'Everyone is placed.' : 'No players yet – add them on the Players tab.'}</p>`}
-  </aside>`;
+  return `<section class="card comp-pool" data-comp-pool="1">
+    <div class="row" style="margin-bottom:8px">
+      <h3>Players</h3><span class="pill">${free} free</span>
+      <span class="small muted">Drag into a group above – drag a player back here to take them off the team</span>
+      <span class="spacer"></span>
+      <label class="small muted comp-hide"><input type="checkbox" ${hide ? 'checked' : ''} data-chg="compHide"> Hide players already on a ${cat}-man team</label>
+      <input type="text" placeholder="Search…" value="${esc(UI.compFilter || '')}" data-chg="compFilter">
+    </div>
+    ${byRole ? `<div class="comp-cols">${byRole}</div>` : `<p class="small muted">${Object.keys(S.players).length ? 'Everyone is placed.' : 'No players yet – add them on the Players tab.'}</p>`}
+  </section>`;
 }
 
 function compCard(key) {
@@ -3102,7 +3107,7 @@ function compCard(key) {
     : '<span class="buff ok">✓ All needed buffs</span>';
   return `<section class="card comp-team">
     <div class="row comp-head">
-      <h3>${esc(compLabel(key))}</h3>
+      <input class="comp-name" type="text" value="${esc(compLabel(key))}" placeholder="${esc(compBase(key))}" data-chg="compName" data-key="${esc(key)}" title="Click to rename this team (only on this tab)">
       <span class="pill ${n === r.size ? 'ok' : 'warn'} mono">${n}/${r.size}</span>
       <span class="pill ${okB === need.length ? 'ok' : 'warn'}" title="${esc(buffTitle)}">${okB}/${need.length} buffs</span>
       <span class="spacer"></span>
@@ -3110,8 +3115,8 @@ function compCard(key) {
       <button class="btn small" data-act="compClear" data-key="${esc(key)}" ${n ? '' : 'disabled'}>Clear</button>
     </div>
     <div class="team-roles small">${ROLES.map(x => roleIcon(x, `<b>${counts[x]}</b>`)).join('')}</div>
-    ${buffs ? `<div class="buffs">${buffs}</div>` : ''}
     <div class="groups">${groups}</div>
+    ${buffs ? `<div class="buffs">${buffs}</div>` : ''}
   </section>`;
 }
 
@@ -3214,6 +3219,7 @@ Object.assign(CHG, {
   compSpec(d, el) { const e = S.comp.teams[d.key][+d.g][+d.i]; if (e) { e.s = el.value; commit(); } },
   compFilter(d, el) { UI.compFilter = el.value; render(); },
   compHide(d, el) { UI.compHide = el.checked; render(); },
+  compName(d, el) { S.comp.names = S.comp.names || {}; const v = el.value.trim(); if (!v || v === compBase(d.key)) delete S.comp.names[d.key]; else S.comp.names[d.key] = v.slice(0, 40); commit(); },
 });
 
 // ---------- 8. Deling: fælles database (Firebase) ----------
