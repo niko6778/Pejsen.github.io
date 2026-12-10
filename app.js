@@ -3060,7 +3060,7 @@ function viewComp() {
     <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
   </div>
   <nav class="raid-tabs">${COMP_SIZES.map(c => `<button class="${c === cat ? 'active' : ''}" data-act="compTab" data-id="${c}">${tabName[c]} <span class="mono">${fill(c)}</span></button>`).join('')}</nav>
-  <div class="comp-teams comp-${cat}">${keys.map(compCard).join('')}</div>
+  <div class="comp-teams comp-${cat}" style="--n:${keys.length}">${keys.map(compCard).join('')}</div>
   ${cat !== '40' ? `<div class="row" style="margin-top:12px"><button class="btn" data-act="compAddTeam" data-cat="${cat}">＋ Add ${cat}-man team</button><span class="small muted">${keys.length} ${cat}-man teams</span></div>` : ''}
   ${compPool(cat)}
   <p class="small muted">Drag players from the list into a group, between groups and teams, or back to the list to take them out. Drop onto a player to swap. A player can be on one ${cat}-man team only – dragging them to another ${cat}-man team moves them – but can also be on a team of each other size.</p>`;
