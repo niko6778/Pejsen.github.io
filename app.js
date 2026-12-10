@@ -235,6 +235,8 @@ function normalize(s) {
     todos: s.todos || [],
     todoSeed: s.todoSeed || 0,
   };
+  // Raid comps: fri sandkasse (fanen "Raid comps"), uafhængig af signups og uger
+  out.comp = normalizeComp(s.comp, out.players);
   // Ældre data: byg raid-dage ud fra raidenes datoer
   for (const w of Object.values(out.weeks)) fixWeek(w);
   // 40-man har sine egne uger med samme opbygning som 20 & 10-man (raid-dage oprettes ved import)
@@ -880,6 +882,7 @@ function rekeyPlayer(oldId, newId) {
       if (d.overrides[oldId]) { d.overrides[newId] = d.overrides[oldId]; delete d.overrides[oldId]; }
     }
   }
+  for (const T of Object.values(S.comp.teams)) for (const g of T) for (const e of g) if (e.p === oldId) e.p = newId;
 }
 
 
@@ -1199,9 +1202,10 @@ function render() {
   $('team-name').textContent = S.settings.teamName || '';
   document.title = (S.settings.teamName || 'Raid') + ' Roster';
   for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('active', b.dataset.tab === UI.tab);
-  const views = { week: viewWeek, forty: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings, todo: viewTodo };
+  const views = { week: viewWeek, forty: viewWeek, players: viewPlayers, attendance: viewAttendance, log: viewLog, settings: viewSettings, todo: viewTodo, comp: viewComp };
   const tb = document.querySelector('#tabs [data-tab="todo"]');
   if (tb) { const n = S.todos.filter(t => !t.done).length; tb.textContent = n ? `To-do (${n})` : 'To-do'; }
+  $('view').classList.toggle('wide', UI.tab === 'comp');
   $('view').innerHTML = (views[UI.tab] || viewWeek)();
   renderDialog();
   setTimeout(maybeAutoSync, 0);
@@ -2386,6 +2390,7 @@ const ACT = {
     const p = S.players[d.p];
     if (!await ask(`Delete ${p.name}? The player is also removed from all rosters.`)) return;
     for (const w of [...Object.values(S.weeks), ...Object.values(S.forty.weeks)]) for (const r of w.raids) r.roster = r.roster.filter(e => e.p !== d.p);
+    for (const T of Object.values(S.comp.teams)) T.forEach((g, k) => { T[k] = g.filter(e => e.p !== d.p); });
     delete S.players[d.p];
     commit(`Deleted the player ${p.name}`);
   },
@@ -2959,6 +2964,256 @@ document.addEventListener('keydown', e => {
   if (UI.modal && e.key === 'Enter' && UI.modal.kind !== 'text') { e.preventDefault(); ACT.modalOk(); return; }
   if (e.key === 'Escape') { if (UI.modal) ACT.modalCancel(); else if (UI.imp) ACT.closeImport(); }
   if (e.key === 'Enter' && !UI.modal && (e.target.id === 'todo-text' || e.target.id === 'todo-for')) { e.preventDefault(); ACT.addTodo(); }
+});
+
+// ----- Raid comps (sandkasse) -----
+// En fri legeplads til raid-sammensætninger: 10-, 20- og 40-mands hold af alle spillere fra Players-fanen.
+// Har intet med signups, uger eller attendance at gøre – opsætningen gemmes bare permanent i S.comp.
+// Regel: en spiller kan kun være på ét hold af hver størrelse (ét 10-mands, ét 20-mands, ét 40-mands),
+// men gerne på et 10-, et 20- og et 40-mands hold på samme tid.
+// S.comp.teams['10:A'] = [[{ p, s }, …], [ … ]]  – én liste pr. gruppe á 5
+const COMP_SIZES = ['10', '20', '40'];
+const compCat = key => key.split(':')[0];
+function compTeamKeys(cat) {
+  if (cat === '40') return ['40'];
+  const names = (S.settings.teams[cat] || []).filter(Boolean);
+  return (names.length ? names : cat === '10' ? ['A', 'AA', 'B', 'BB'] : ['A', 'B']).map(t => cat + ':' + t);
+}
+const compLabel = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${key.split(':')[1]}`);
+const compShort = key => (key === '40' ? '40' : compCat(key) + key.split(':')[1]);
+function compTeam(key) {
+  const n = +compCat(key) / 5;
+  const T = S.comp.teams[key] = S.comp.teams[key] || [];
+  while (T.length < n) T.push([]);
+  return T;
+}
+function normalizeComp(c, players) {
+  const out = { teams: {} };
+  for (const [key, groups] of Object.entries((c && c.teams) || {})) {
+    if (!Array.isArray(groups)) continue;
+    out.teams[key] = groups.map(g => (Array.isArray(g) ? g : []).filter(e => e && players[e.p]).slice(0, 5));
+  }
+  return out;
+}
+// Spillerens spec på et hold: den valgte, ellers main spec
+function compSpec(e) {
+  const p = S.players[e.p] || {};
+  return e.s && CLASSES[p.cls] && CLASSES[p.cls][e.s] ? e.s : p.spec;
+}
+const compMembers = key => compTeam(key).flat();
+// Hvor står spilleren i en given størrelse? { key, g, i } eller null
+function compFind(cat, pid) {
+  for (const key of Object.keys(S.comp.teams)) {
+    if (compCat(key) !== cat) continue;
+    const T = S.comp.teams[key];
+    for (let g = 0; g < T.length; g++) { const i = T[g].findIndex(e => e.p === pid); if (i >= 0) return { key, g, i }; }
+  }
+  return null;
+}
+// Et "falsk" raid, så buff- og rolletjek fra rosterne kan genbruges
+function compRaid(key) {
+  const size = +compCat(key);
+  const ty = (S.settings.raidTypes || []).find(t => t.size === size) || {};
+  return { type: ty.id, size, roster: compMembers(key).map(e => ({ p: e.p, c: (S.players[e.p] || {}).cls, s: compSpec(e) })) };
+}
+// Hvilke hold er 20-mands holdets "børn"? 10-mands hold hvis navn starter med det (AA → A), ellers to i rækkefølge
+function compSources(key) {
+  const cat = compCat(key);
+  if (cat === '10') return [];
+  if (cat === '40') return compTeamKeys('20');
+  const t = key.split(':')[1], t10 = compTeamKeys('10');
+  const kids = t10.filter(k => teamParent(k.split(':')[1]) === t);
+  if (kids.length) return kids;
+  const k = compTeamKeys('20').indexOf(key);
+  return t10.slice(k * 2, k * 2 + 2);
+}
+
+function viewComp() {
+  const cat = COMP_SIZES.includes(UI.compTab) ? UI.compTab : '10';
+  const keys = compTeamKeys(cat);
+  const fill = c => { const ks = compTeamKeys(c); return `${ks.reduce((s, k) => s + compMembers(k).length, 0)}/${ks.length * +c}`; };
+  const tabName = { '10': `${compTeamKeys('10').length}× 10-man`, '20': `${compTeamKeys('20').length}× 20-man`, '40': '40-man' };
+  return `
+  <div class="row" style="margin-bottom:6px">
+    <h2>Raid comps</h2>
+    <span class="small muted">A sandbox for trying out compositions with everyone on the Players tab. It has nothing to do with signups, weeks or attendance – it is just saved as it is.</span>
+    <span class="spacer"></span>
+    <button class="btn" data-act="undo" title="Undo the last change" ${UI.undo.length ? '' : 'disabled'}>↶ Undo</button>
+  </div>
+  <nav class="raid-tabs">${COMP_SIZES.map(c => `<button class="${c === cat ? 'active' : ''}" data-act="compTab" data-id="${c}">${tabName[c]} <span class="mono">${fill(c)}</span></button>`).join('')}</nav>
+  <div class="comp-layout">
+    ${compPool(cat)}
+    <div class="comp-teams comp-${cat}">${keys.map(compCard).join('')}</div>
+  </div>
+  <p class="small muted">Drag players from the list into a group, between groups and teams, or back to the list to take them out. Drop onto a player to swap. A player can be on one ${cat}-man team only – dragging them to another ${cat}-man team moves them – but can also be on a team of each other size.</p>`;
+}
+
+function compPool(cat) {
+  const f = (UI.compFilter || '').toLowerCase();
+  const hide = UI.compHide !== false;
+  const all = Object.values(S.players).filter(p => p.active !== false || COMP_SIZES.some(c => compFind(c, p.id)));
+  const list = all
+    .filter(p => !f || (p.name + ' ' + p.cls + ' ' + p.spec).toLowerCase().includes(f))
+    .filter(p => !hide || !compFind(cat, p.id))
+    .sort((a, b) => a.cls.localeCompare(b.cls) || a.name.localeCompare(b.name));
+  const free = all.filter(p => !compFind(cat, p.id)).length;
+  const badges = p => COMP_SIZES.map(c => compFind(c, p.id)).filter(Boolean)
+    .map(l => `<span class="tag ${compCat(l.key) === cat ? 'here' : ''}" title="On ${esc(compLabel(l.key))}">${esc(compShort(l.key))}</span>`).join('');
+  const byRole = ROLES.map(role => {
+    const ps = list.filter(p => (p.cls && p.spec ? roleOf(p.cls, p.spec) : 'Ranged') === role);
+    if (!ps.length) return '';
+    return `<div class="label comp-role">${roleIcon(role)} ${ROLE_LABEL[role]} <span>${ps.length}</span></div>
+      ${ps.map(p => chip(p.id, p.cls, p.spec, `<span class="name">${esc(p.name)}</span><span class="spec">${esc(shortSpec(p.spec || ''))}</span>${badges(p)}`,
+        compFind(cat, p.id) ? 'used' : '', `draggable="true" data-comp-drag="pool" data-p="${esc(p.id)}"`)).join('')}`;
+  }).join('');
+  return `<aside class="card comp-pool" data-comp-pool="1">
+    <div class="row" style="margin-bottom:8px"><h3>Players</h3><span class="pill">${free} free</span></div>
+    <input type="text" placeholder="Search…" value="${esc(UI.compFilter || '')}" data-chg="compFilter" style="width:100%;margin-bottom:6px">
+    <label class="small muted comp-hide"><input type="checkbox" ${hide ? 'checked' : ''} data-chg="compHide"> Hide players already on a ${cat}-man team</label>
+    ${byRole || `<p class="small muted">${Object.keys(S.players).length ? 'Everyone is placed.' : 'No players yet – add them on the Players tab.'}</p>`}
+  </aside>`;
+}
+
+function compCard(key) {
+  const T = compTeam(key);
+  const r = compRaid(key);
+  const counts = roleCounts(r);
+  const n = r.roster.length;
+  const bs = buffStatus(r), need = reqBuffs(bs), okB = need.filter(b => b.ok).length;
+  const src = compSources(key);
+  const groups = T.map((members, g) => `<div class="group" data-comp-drop="${esc(key)}" data-g="${g}">
+      <div class="label"><span>Group ${g + 1}</span><span>${members.length}/5</span></div>
+      ${members.map((e, i) => {
+        const p = S.players[e.p] || {};
+        const s = compSpec(e);
+        const specs = CLASSES[p.cls] ? [p.spec, ...(p.offspecs || [])].filter((x, k, a) => x && CLASSES[p.cls][x] && a.indexOf(x) === k) : [];
+        const specSel = specs.length > 1
+          ? `<select class="${s !== p.spec ? 'offspec' : ''}" data-chg="compSpec" data-key="${esc(key)}" data-g="${g}" data-i="${i}">${specs.map(x => `<option value="${esc(x)}" ${x === s ? 'selected' : ''}>${esc(shortSpec(x))}</option>`).join('')}</select>`
+          : `<span class="spec">${esc(shortSpec(s || ''))}</span>`;
+        const tank = s && roleOf(p.cls, s) === 'Tank' ? '<span class="tag tank">Tank</span>' : '';
+        return chip(e.p, p.cls, s, `<span class="name">${esc(p.name)}</span>${specSel}${tank}<button class="x" data-act="compRemove" data-key="${esc(key)}" data-g="${g}" data-i="${i}" title="Remove">✕</button>`,
+          '', `draggable="true" data-comp-drag="team" data-key="${esc(key)}" data-g="${g}" data-i="${i}" data-p="${esc(e.p)}"`);
+      }).join('')}${'<div class="slot-empty">Empty slot</div>'.repeat(Math.max(0, 5 - members.length))}</div>`).join('');
+  // Kun de manglende nødvendige buffs vises, så kortene er til at overskue. Resten står i hover-teksten.
+  const missing = need.filter(b => !b.ok);
+  const buffTitle = bs.map(b => `${b.ok ? '✓' : b.optional ? '○' : '✗'} ${b.label}${b.min > 1 ? ` ${b.n}/${b.min}` : ''}`).join('\n');
+  const buffs = !n ? '' : missing.length
+    ? `<span class="small muted">Missing:</span> ${missing.map(b => `<span class="buff bad">✗ ${esc(b.label)}${b.min > 1 ? ` ${b.n}/${b.min}` : ''}</span>`).join('')}`
+    : '<span class="buff ok">✓ All needed buffs</span>';
+  return `<section class="card comp-team">
+    <div class="row comp-head">
+      <h3>${esc(compLabel(key))}</h3>
+      <span class="pill ${n === r.size ? 'ok' : 'warn'} mono">${n}/${r.size}</span>
+      <span class="pill ${okB === need.length ? 'ok' : 'warn'}" title="${esc(buffTitle)}">${okB}/${need.length} buffs</span>
+      <span class="spacer"></span>
+      ${src.length ? `<button class="btn small" data-act="compFillFrom" data-key="${esc(key)}" title="Put the players from ${esc(src.map(compLabel).join(' and '))} into this team, group by group">Fill from ${esc(src.map(compShort).join(' + '))}</button>` : ''}
+      <button class="btn small" data-act="compClear" data-key="${esc(key)}" ${n ? '' : 'disabled'}>Clear</button>
+    </div>
+    <div class="team-roles small">${ROLES.map(x => roleIcon(x, `<b>${counts[x]}</b>`)).join('')}</div>
+    ${buffs ? `<div class="buffs">${buffs}</div>` : ''}
+    <div class="groups">${groups}</div>
+  </section>`;
+}
+
+// Slip en spiller i en gruppe. src = { p, key?, g?, i? } (key mangler når spilleren kommer fra listen)
+function compDrop(src, key, g, onto) {
+  const pid = src.p;
+  if (!S.players[pid]) return;
+  const cat = compCat(key);
+  const dst = compTeam(key)[g];
+  const from = src.key && compCat(src.key) === cat ? { key: src.key, g: +src.g, i: +src.i } : compFind(cat, pid);
+  const entry = from ? S.comp.teams[from.key][from.g][from.i] : { p: pid, s: (src.key && src.s) || S.players[pid].spec };
+  // Fra listen ind i en gruppe med plads: sæt bare ind. Ellers byttes der med spilleren man slipper på.
+  const other = onto != null && (from || dst.length >= 5) ? dst[onto] : null;
+  if (other && other.p === pid) return;
+  const sameGroup = from && from.key === key && from.g === g;
+  if (sameGroup && !other) return;
+  if (!other && dst.length >= 5) return toast(`Group ${g + 1} is full – drop onto a player to swap`);
+  let msg = '';
+  if (other && from) { // byt plads
+    S.comp.teams[from.key][from.g][from.i] = other;
+    dst[onto] = entry;
+    if (from.key !== key) msg = `${pName(other.p)} moved to ${compLabel(from.key)}`;
+  } else if (other) { // fra listen ind på en andens plads: den anden ryger tilbage på listen
+    dst[onto] = entry;
+    msg = `${pName(other.p)} back to the list`;
+  } else {
+    if (from) S.comp.teams[from.key][from.g].splice(from.i, 1);
+    dst.push(entry);
+  }
+  if (from && from.key !== key && !src.key) msg = `${pName(pid)} moved from ${compLabel(from.key)}` + (msg ? ', ' + msg : '');
+  commit();
+  if (msg) toast(msg);
+}
+
+let CDRAG = null;
+const compZone = t => (t && t.closest ? t.closest('[data-comp-drop],[data-comp-pool]') : null);
+document.addEventListener('dragstart', e => {
+  const el = e.target.closest && e.target.closest('[data-comp-drag]');
+  if (!el) return;
+  const d = el.dataset;
+  CDRAG = { p: d.p, key: d.compDrag === 'team' ? d.key : undefined, g: d.g, i: d.i };
+  if (CDRAG.key) { const x = S.comp.teams[CDRAG.key][+d.g][+d.i]; CDRAG.s = x && x.s; }
+  e.dataTransfer.effectAllowed = 'move';
+  try { e.dataTransfer.setData('text/plain', pName(d.p)); } catch (x) { /* ignorer */ }
+  el.classList.add('dragging');
+});
+document.addEventListener('dragend', () => { if (CDRAG) { CDRAG = null; clearDropMarks(); } });
+document.addEventListener('dragover', e => {
+  if (!CDRAG) return;
+  const z = compZone(e.target);
+  document.querySelectorAll('.drop-over').forEach(x => { if (x !== z) x.classList.remove('drop-over'); });
+  if (!z || (z.dataset.compPool && !CDRAG.key)) return;
+  e.preventDefault();
+  z.classList.add('drop-over');
+});
+document.addEventListener('drop', e => {
+  if (!CDRAG) return;
+  const z = compZone(e.target);
+  if (!z) return;
+  e.preventDefault();
+  const src = CDRAG;
+  CDRAG = null;
+  clearDropMarks();
+  if (z.dataset.compPool) { // tilbage til listen = ud af holdet
+    if (!src.key) return;
+    S.comp.teams[src.key][+src.g].splice(+src.i, 1);
+    return commit();
+  }
+  const onto = e.target.closest('[data-comp-drag="team"]');
+  compDrop(src, z.dataset.compDrop, +z.dataset.g, onto && z.contains(onto) ? +onto.dataset.i : null);
+});
+
+Object.assign(ACT, {
+  compTab(d) { UI.compTab = d.id; render(); },
+  compRemove(d) { S.comp.teams[d.key][+d.g].splice(+d.i, 1); commit(); },
+  async compClear(d) {
+    if (!await ask(`Empty ${compLabel(d.key)}?`, 'Clear')) return;
+    S.comp.teams[d.key] = [];
+    compTeam(d.key);
+    commit();
+  },
+  // 20-mands hold fra dets 10-mands hold (eller 40-mands fra 20-mands holdene), gruppe for gruppe
+  async compFillFrom(d) {
+    const key = d.key, cat = compCat(key);
+    const groups = compSources(key).flatMap(k => compTeam(k).map(g => g.map(e => ({ ...e }))));
+    if (!groups.flat().length) return toast(`${compSources(key).map(compLabel).join(' and ')} are empty`);
+    if (compMembers(key).length && !await ask(`Replace ${compLabel(key)} with the players from ${compSources(key).map(compLabel).join(' and ')}?`, 'Replace')) return;
+    const moved = [];
+    for (const e of groups.flat()) { // ét hold pr. størrelse: tag dem ud af det andet hold
+      const l = compFind(cat, e.p);
+      if (l && l.key !== key) { S.comp.teams[l.key][l.g].splice(l.i, 1); moved.push(pName(e.p)); }
+    }
+    S.comp.teams[key] = groups.slice(0, +cat / 5);
+    compTeam(key);
+    commit();
+    if (moved.length) toast(`Moved from the other ${cat}-man team: ${moved.join(', ')}`);
+  },
+});
+Object.assign(CHG, {
+  compSpec(d, el) { const e = S.comp.teams[d.key][+d.g][+d.i]; if (e) { e.s = el.value; commit(); } },
+  compFilter(d, el) { UI.compFilter = el.value; render(); },
+  compHide(d, el) { UI.compHide = el.checked; render(); },
 });
 
 // ---------- 8. Deling: fælles database (Firebase) ----------
