@@ -2974,16 +2974,24 @@ document.addEventListener('keydown', e => {
 // S.comp.teams['10:A'] = [[{ p, s }, …], [ … ]]  – én liste pr. gruppe á 5
 const COMP_SIZES = ['10', '20', '40'];
 const compCat = key => key.split(':')[0];
+// Holdene på fanen: S.comp.lists['10'] / ['20'], når man har tilføjet eller fjernet hold. Ellers holdene fra Settings.
 function compTeamKeys(cat) {
   if (cat === '40') return ['40'];
+  const own = S.comp.lists && S.comp.lists[cat];
+  if (Array.isArray(own) && own.length) return own;
   const names = (S.settings.teams[cat] || []).filter(Boolean);
   return (names.length ? names : cat === '10' ? ['A', 'AA', 'B', 'BB'] : ['A', 'B']).map(t => cat + ':' + t);
 }
-const compBase = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${key.split(':')[1]}`);
+// Tilføjede hold har nøglen "10:+<id>" og hedder "10-man 5" osv. efter deres plads
+const compId = key => {
+  const t = key.split(':')[1] || '';
+  return t.startsWith('+') ? String(compTeamKeys(compCat(key)).indexOf(key) + 1) : t;
+};
+const compBase = key => (key === '40' ? '40-man' : `${compCat(key)}-man ${compId(key)}`);
 // Holdene kan omdøbes på fanen (S.comp.names) – det ændrer ikke holdene i Settings
 const compName = key => ((S.comp.names || {})[key] || '').trim();
 const compLabel = key => compName(key) || compBase(key);
-const compShort = key => compName(key) || (key === '40' ? '40' : compCat(key) + key.split(':')[1]);
+const compShort = key => compName(key) || (key === '40' ? '40' : compCat(key) + (/^\d+$/.test(compId(key)) ? '#' : '') + compId(key));
 // 10-mands hold har en ekstra "gruppe" til sidst: bænken med plads til COMP_BENCH spillere.
 // En bænket spiller hører stadig til holdet (kan ikke være på et andet 10-mands hold), men tæller ikke i rollerne og buffs.
 const COMP_BENCH = 2;
@@ -2998,7 +3006,8 @@ function compTeam(key) {
   return T;
 }
 function normalizeComp(c, players) {
-  const out = { teams: {}, names: { ...((c && c.names) || {}) } };
+  const out = { teams: {}, names: { ...((c && c.names) || {}) }, lists: {} };
+  for (const cat of ['10', '20']) { const l = c && c.lists && c.lists[cat]; if (Array.isArray(l) && l.length) out.lists[cat] = l.filter(k => typeof k === 'string'); }
   for (const [key, groups] of Object.entries((c && c.teams) || {})) {
     if (!Array.isArray(groups)) continue;
     out.teams[key] = groups.map(g => (Array.isArray(g) ? g : []).filter(e => e && players[e.p]).slice(0, 5));
@@ -3052,6 +3061,7 @@ function viewComp() {
   </div>
   <nav class="raid-tabs">${COMP_SIZES.map(c => `<button class="${c === cat ? 'active' : ''}" data-act="compTab" data-id="${c}">${tabName[c]} <span class="mono">${fill(c)}</span></button>`).join('')}</nav>
   <div class="comp-teams comp-${cat}">${keys.map(compCard).join('')}</div>
+  ${cat !== '40' ? `<div class="row" style="margin-top:12px"><button class="btn" data-act="compAddTeam" data-cat="${cat}">＋ Add ${cat}-man team</button><span class="small muted">${keys.length} ${cat}-man teams</span></div>` : ''}
   ${compPool(cat)}
   <p class="small muted">Drag players from the list into a group, between groups and teams, or back to the list to take them out. Drop onto a player to swap. A player can be on one ${cat}-man team only – dragging them to another ${cat}-man team moves them – but can also be on a team of each other size.</p>`;
 }
@@ -3122,6 +3132,7 @@ function compCard(key) {
       <span class="spacer"></span>
       ${src.length ? `<button class="btn small" data-act="compFillFrom" data-key="${esc(key)}" title="Put the players from ${esc(src.map(compLabel).join(' and '))} into this team, group by group">Fill from ${esc(src.map(compShort).join(' + '))}</button>` : ''}
       <button class="btn small" data-act="compClear" data-key="${esc(key)}" ${T.flat().length ? '' : 'disabled'}>Clear</button>
+      ${key !== '40' && compTeamKeys(compCat(key)).length > 1 ? `<button class="btn small danger" data-act="compRemoveTeam" data-key="${esc(key)}" title="Remove this team">✕</button>` : ''}
     </div>
     <div class="team-roles small">${ROLES.map(x => roleIcon(x, `<b>${counts[x]}</b>`)).join('')}</div>
     <div class="groups">${groups}</div>
@@ -3202,6 +3213,26 @@ document.addEventListener('drop', e => {
 Object.assign(ACT, {
   compTab(d) { UI.compTab = d.id; render(); },
   compRemove(d) { S.comp.teams[d.key][+d.g].splice(+d.i, 1); commit(); },
+  compAddTeam(d) {
+    const cat = d.cat;
+    S.comp.lists = S.comp.lists || {};
+    const list = S.comp.lists[cat] = compTeamKeys(cat).slice();
+    const key = `${cat}:+${uid()}`;
+    list.push(key);
+    compTeam(key);
+    commit();
+    toast(`Added ${compLabel(key)}`);
+  },
+  async compRemoveTeam(d) {
+    const key = d.key, cat = compCat(key);
+    const n = compTeam(key).flat().length;
+    if (!await ask(`Remove ${compLabel(key)}${n ? ` and take its ${n} player${n > 1 ? 's' : ''} off it` : ''}?`, 'Remove')) return;
+    S.comp.lists = S.comp.lists || {};
+    S.comp.lists[cat] = compTeamKeys(cat).filter(k => k !== key);
+    delete S.comp.teams[key];
+    delete S.comp.names[key];
+    commit();
+  },
   async compClear(d) {
     if (!await ask(`Empty ${compLabel(d.key)}?`, 'Clear')) return;
     S.comp.teams[d.key] = [];
