@@ -3328,8 +3328,22 @@ function pushCloud() {
       return;
     }
     CLOUD.rev = base + 1;
+    pushPublicPlayers();
     CLOUD.lastJson = json;
   }, false);
+}
+
+// Offentlig liste med kun spillernes navne (ingen noter, Discord-navne e.l.), så Topform Logs-siden
+// (niko6778.github.io/topform-logs) kan finde hver spillers logs, også pugs. Kræver at Firebase-reglerne
+// tillader at alle læser /public, og at officerer skriver der. Fejler stille, hvis reglerne ikke er sat endnu.
+function pushPublicPlayers() {
+  if (!CLOUD.user || !S.players) return;
+  const names = [...new Set(Object.values(S.players).filter(p => p && p.name && p.active !== false).map(p => String(p.name).trim()).filter(Boolean))].sort();
+  const key = names.join("\n");
+  if (key === CLOUD.publicKey) return;
+  firebase.database().ref("public/players").set({ names, at: firebase.database.ServerValue.TIMESTAMP })
+    .then(() => { CLOUD.publicKey = key; })
+    .catch(() => { /* reglerne tillader det ikke endnu */ });
 }
 
 // Tegn kun siden igen, når man ikke er midt i at skrive i et felt
@@ -3402,6 +3416,7 @@ function startCloud() {
           try { if (!localStorage.getItem(STORE_KEY + '.before-shared')) localStorage.setItem(STORE_KEY + '.before-shared', JSON.stringify(S)); } catch (e) { /* ignorer */ }
           applyRemote(v, true);
         } else { CLOUD.rev = v.rev || 0; CLOUD.lastJson = v.json; }
+        pushPublicPlayers();
         setSyncStatus();
         return;
       }
