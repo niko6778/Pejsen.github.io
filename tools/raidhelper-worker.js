@@ -18,11 +18,12 @@
 //   3. Copy the Worker address (https://….workers.dev) into Settings → Raid-Helper → Event list address
 //      and into Settings → Warcraft Logs → #logs address.
 //
-// 3) Every Thursday and Monday at 22:20 (Danish time) it creates next week's Raid-Helper signup
-//    for that day: Thursday's in #raid-torsdag, Monday's in #raid-mandag. It copies title,
-//    description, template, leader and time from the latest event on that weekday, and skips
-//    the day if a signup for it already exists.
-//    Setup: Worker → Settings → Triggers → Cron Triggers → Add →  20 20,21 * * MON,THU
+// 3) Every Thursday at 22:20 (Danish time), after the raid, it creates BOTH next signups:
+//    the coming Monday in #raid-mandag (4 days later) and next Thursday in #raid-torsdag
+//    (7 days later). Each copies title, description, template, leader and time from the latest
+//    event on that weekday, and is skipped if a signup for that day already exists.
+//    Setup: Worker → Settings → Triggers → Cron Triggers → Add →  20 20,21 * * THU
+//    (if an older  20 20,21 * * MON,THU  trigger is there, change it to THU only – Monday no longer posts)
 //    (Cloudflare runs in UTC; the Worker itself checks that it is 22:20 in Denmark.)
 //    Optional variables: TORSDAG_CHANNEL_ID / MANDAG_CHANNEL_ID (otherwise the channels are
 //    found by name with the Discord bot), LEADER_ID (used if no earlier event exists).
@@ -202,15 +203,16 @@ export default {
     return json({ events });
   },
 
-  // Cron: 20 20,21 * * MON,THU (UTC) – kører kun når klokken er 22:20 i Danmark
+  // Cron: 20 20,21 * * THU (UTC) – kører kun torsdag kl. 22:20 dansk tid, og laver både mandagens og torsdagens signup
   async scheduled(event, env, ctx) {
     const at = event.scheduledTime || Date.now();
     const now = dk(at);
-    if (now.hour !== '22') return;
-    const raid = RAIDS.find(r => r.day === now.weekday);
-    if (!raid) return;
-    ctx.waitUntil(createSignup(env, raid, false, at)
-      .then(r => console.log('signup', raid.key, JSON.stringify(r)))
-      .catch(e => console.log('signup failed', raid.key, e.message)));
+    if (now.hour !== '22' || now.weekday !== 'Thu') return;
+    ctx.waitUntil((async () => {
+      for (const raid of [RAIDS.find(r => r.key === 'mon'), RAIDS.find(r => r.key === 'thu')]) { // mandag først, så torsdag
+        try { console.log('signup', raid.key, JSON.stringify(await createSignup(env, raid, false, at))); }
+        catch (e) { console.log('signup failed', raid.key, e.message); }
+      }
+    })());
   },
 };
