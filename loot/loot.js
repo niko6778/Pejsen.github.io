@@ -1,0 +1,861 @@
+// ============================================================
+// Loot – Topform
+// 1. Spildata  2. Hjælpere  3. Data + lager  4. Roster og signups  5. Forslag
+// 6. Visninger  7. Vinduer  8. Handlinger  9. Login + fælles database
+// Hver tildeling er sin egen post under /loot/awards i Firebase, så to officers kan skrive samtidig.
+// Rosteret (/roster) læses kun. Denne side ændrer det aldrig.
+// ============================================================
+
+// ---------- 1. Spildata ----------
+const CLASSES = {
+  Warrior: { Arms: 'Melee', Fury: 'Melee', Protection: 'Tank' },
+  Paladin: { Holy: 'Healer', Protection: 'Tank', Retribution: 'Melee' },
+  Druid: { Balance: 'Ranged', Feral: 'Melee', Guardian: 'Tank', Restoration: 'Healer', Dreamstate: 'Healer' },
+  Rogue: { Assassination: 'Melee', Combat: 'Melee', Subtlety: 'Melee' },
+  Hunter: { Beastmastery: 'Ranged', Marksmanship: 'Ranged', Survival: 'Ranged' },
+  Priest: { Discipline: 'Healer', Holy: 'Healer', Shadow: 'Ranged', Smite: 'Ranged' },
+  Mage: { Arcane: 'Ranged', Fire: 'Ranged', Frost: 'Ranged' },
+  Warlock: { Affliction: 'Ranged', Demonology: 'Ranged', Destruction: 'Ranged' },
+  Shaman: { Elemental: 'Ranged', Enhancement: 'Melee', Restoration: 'Healer' },
+};
+const CLASS_COLOR = { Warrior: '#C69B6D', Paladin: '#F48CBA', Druid: '#FF7C0A', Rogue: '#FFF468', Hunter: '#AAD372', Priest: '#D9D9D9', Mage: '#3FC7EB', Warlock: '#8788EE', Shaman: '#0070DD' };
+const SPEC_CLASS = { Protection: 'Warrior', Protection1: 'Paladin', Holy: 'Priest', Holy1: 'Paladin', Restoration: 'Druid', Restoration1: 'Shaman' };
+for (const [c, specs] of Object.entries(CLASSES)) for (const s in specs) if (!(s in SPEC_CLASS)) SPEC_CLASS[s] = c;
+const ARMOR = ['Cloth', 'Leather', 'Mail', 'Plate'];
+const CLASS_ARMOR = { Warrior: 'Plate', Paladin: 'Plate', Hunter: 'Mail', Shaman: 'Mail', Rogue: 'Leather', Druid: 'Leather', Priest: 'Cloth', Mage: 'Cloth', Warlock: 'Cloth' };
+// Hvem kan bruge hvilke våben. Bruges kun til forslag – man kan altid vælge en anden spiller.
+const WEAPONS = {
+  Warrior: /Axe|Mace|Sword|Dagger|Fist|Polearm|Staff|Bow|Gun|Crossbow|Thrown|Shield/,
+  Paladin: /Axe|Mace|Sword|Polearm|Shield|Libram|Held/,
+  Hunter: /Axe|Sword|Dagger|Fist|Polearm|Staff|Bow|Gun|Crossbow|Thrown/,
+  Rogue: /(One|Main|Off).*(Sword|Dagger|Mace|Fist|Axe)|Bow|Gun|Crossbow|Thrown/,
+  Priest: /(One|Main).*Mace|Dagger|Staff|Wand|Held/,
+  Shaman: /Axe|Mace|Dagger|Fist|Staff|Shield|Totem|Held/,
+  Mage: /(One|Main).*Sword|Dagger|Staff|Wand|Held/,
+  Warlock: /(One|Main).*Sword|Dagger|Staff|Wand|Held/,
+  Druid: /Mace|Dagger|Fist|Staff|Idol|Held/,
+};
+const SLOTS = ['Head', 'Neck', 'Shoulder', 'Back', 'Chest', 'Wrist', 'Hands', 'Waist', 'Legs', 'Feet', 'Finger', 'Trinket', 'Weapon', 'Off hand', 'Ranged', 'Relic', 'Other'];
+const RAIDS = {
+  hyjal: { name: 'Hyjal Summit', size: 20, bosses: ['Bandalar', 'Ancient of Decay', 'Time-Lost Battalion', 'Sylvestris Dusksong', 'Old Gloomlurker', 'Gharalis the Abyssal', 'Kathris the Haunted', 'Anara Chillwind', 'Elder Minderel', 'Tracker Stillwind', 'Council of Thorns', 'Nythus the Dreambound', 'The Wild King'] },
+  barrow: { name: 'Barrow Deeps', size: 10, bosses: ['Chillhowl', 'Elder Tangleclaw', 'Khalith the Dreadspinner', 'Well of Sorrow', 'Amethrax', "Del'lynar Songwood", 'Ravus and Darlissa', 'Sonya Darkhallow', 'Umbrinoth'] },
+  ony: { name: "Onyxia's Lair", size: 40, bosses: ['Onyxia'] },
+};
+const NON_BOSS = ['Shared', 'Raid Trash']; // altid med, når der kun vises nakkede bosser
+const TYPES = { ms: 'Main spec', os: 'Off-spec', de: 'Disenchant / bank' };
+const ITEM_ALIAS = { 18422: 18423 }; // Garguls TMB-eksport skriver 18422 for Head of Onyxia
+
+// ---------- 2. Hjælpere ----------
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const pad = n => String(n).padStart(2, '0');
+const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => isoDate(new Date());
+const fmtDay = s => {
+  if (!/^\d{4}-\d\d-\d\d$/.test(s || '')) return '–';
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d, 12).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+};
+const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '');
+const bareName = raw => String(raw || '').replace(/-[^-]*$/, ''); // "Abe Mad-Server" → "Abe Mad"
+const fbKey = s => String(s).replace(/[.#$/[\]\x00-\x1f]/g, '_'); // tegn som Firebase ikke tillader i nøgler
+const opt = (v, l, cur) => `<option value="${esc(v)}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(l)}</option>`;
+const roleOf = p => (CLASSES[p.cls] && CLASSES[p.cls][p.spec]) || '';
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const clone = o => JSON.parse(JSON.stringify(o));
+
+let UNDO = null; // ændringer der fortryder den sidste handling
+function toast(msg, undo) {
+  const t = $('toast');
+  t.innerHTML = esc(msg) + (undo ? ' <button class="link" data-act="undo" style="margin-left:8px;font-weight:700">Undo</button>' : '');
+  UNDO = undo || null; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, undo ? 9000 : 4500);
+}
+
+// ---------- 3. Data + lager ----------
+// L er alt loot-data: awards, players (pugs), nights (pr. dato+hold), items (tilføjede items),
+// alias (navn i addon → spiller) og signups (pr. dato)
+const OFFLINE = typeof firebase === 'undefined' || /[?&]offline\b/.test(location.search);
+const STORE = OFFLINE ? 'loot.offline' : 'loot.v1';
+const emptyL = () => ({ awards: {}, players: {}, nights: {}, items: {}, alias: {}, signups: {} });
+let L = emptyL();
+let PENDING = {}; // sti → værdi, der endnu ikke er bekræftet gemt i databasen
+let R = { players: {}, weeks: {}, forty: { weeks: {} }, settings: {} }; // rosteret, kun læsning
+
+function readLocal() {
+  try {
+    const v = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (v) { L = { ...emptyL(), ...v.data }; PENDING = v.pending || {}; }
+  } catch (e) { /* ignorer */ }
+  try { const r = JSON.parse(localStorage.getItem('raidroster.v1') || 'null'); if (r) setRoster(r); } catch (e) { /* ignorer */ }
+}
+function saveLocal() {
+  try { localStorage.setItem(STORE, JSON.stringify({ data: L, pending: PENDING })); }
+  catch (e) { if (!CLOUD.ready) toast('This browser could not save the data: ' + e.message); }
+}
+function setRoster(r) {
+  R = { players: r.players || {}, weeks: r.weeks || {}, forty: r.forty || { weeks: {} }, settings: r.settings || {} };
+  PCACHE = null;
+}
+function setPath(obj, path, val) {
+  const k = path.split('/'); let o = obj;
+  for (const x of k.slice(0, -1)) { if (!o[x] || typeof o[x] !== 'object') o[x] = {}; o = o[x]; }
+  if (val == null) delete o[k[k.length - 1]]; else o[k[k.length - 1]] = val;
+}
+// Læg en ændring i køen til databasen. Databasen afviser stier der overlapper,
+// så en ny ændring erstatter de gamle under sig, eller lægges ind i en ventende forælder.
+function queue(p, v) {
+  for (const old of Object.keys(PENDING)) if (old === p || old.startsWith(p + '/')) delete PENDING[old];
+  const parent = Object.keys(PENDING).find(o => p.startsWith(o + '/'));
+  if (!parent) { PENDING[p] = v; return; }
+  const o = PENDING[parent] && typeof PENDING[parent] === 'object' ? clone(PENDING[parent]) : {};
+  setPath(o, p.slice(parent.length + 1), v);
+  PENDING[parent] = o;
+}
+// Gem én eller flere ændringer: { 'awards/abc': {...}, 'nights/x/kills/Onyxia': true }. null sletter.
+function write(changes) {
+  for (const [p, v0] of Object.entries(changes)) {
+    const v = v0 == null ? null : clone(v0);
+    setPath(L, p, v);
+    if (!OFFLINE) queue(p, v);
+  }
+  PCACHE = null;
+  saveLocal(); flush(); render();
+}
+function flush() {
+  setStatus();
+  if (OFFLINE || !CLOUD.ready || !Object.keys(PENDING).length) return;
+  const sent = { ...PENDING };
+  firebase.database().ref('loot').update(sent).then(() => {
+    for (const k in sent) if (PENDING[k] === sent[k]) delete PENDING[k];
+    saveLocal(); setStatus();
+  }, e => {
+    if (/permission/i.test(e.message)) { CLOUD.ready = false; CLOUD.rules = true; render(); }
+    else toast('Could not save to the shared database: ' + e.message);
+    setStatus();
+  });
+}
+
+// Items: den faste tabel + items man selv har tilføjet
+const BASE_ITEMS = new Map(LOOT_ROWS.map(([id, name, q, icon, raid, boss, slot, kind, ilvl, classes, fit]) => [id, { id, name, q, icon, raid, boss, slot, kind, ilvl, classes, fit }]));
+const getItem = id0 => {
+  const id = ITEM_ALIAS[id0] || +id0;
+  return BASE_ITEMS.get(id) || (L.items[id] ? { kind: '', classes: [], fit: [], ...L.items[id], id } : null);
+};
+const allItems = () => [...BASE_ITEMS.values(), ...Object.keys(L.items).filter(id => !BASE_ITEMS.has(+id)).map(getItem)];
+const bossOrder = (raid, b) => {
+  const i = [...(RAIDS[raid] ? RAIDS[raid].bosses : []), ...NON_BOSS].indexOf(b);
+  return i < 0 ? 98 : i;
+};
+const awards = () => Object.entries(L.awards).map(([id, a]) => ({ id, ...a, p: canon(a.p) }))
+  .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.at || 0) - (a.at || 0));
+
+// ---------- 4. Roster og signups ----------
+const teamList = () => { const t = R.settings.teams && R.settings.teams['20']; return t && t.length ? t : ['A', 'B']; };
+const rosterTeam = p => p.team20 || teamList().filter(t => (p.team10 || '').startsWith(t)).sort((a, b) => b.length - a.length)[0] || '';
+let PCACHE = null;
+function players() {
+  if (PCACHE) return PCACHE;
+  const map = {}, byName = {}, same = {};
+  for (const [id, p] of Object.entries(R.players)) {
+    map[id] = { id, name: p.name || '?', cls: p.cls || '', spec: p.spec || '', team: rosterTeam(p), active: p.active !== false };
+    byName[norm(p.name)] = id;
+  }
+  // En pug, der senere kommer på rosteret med samme navn, slås sammen med roster-spilleren
+  for (const [id, p] of Object.entries(L.players)) {
+    if (map[id]) continue;
+    const r = byName[norm(p.name)];
+    if (r) { same[id] = r; continue; }
+    map[id] = { id, name: p.name || '?', cls: p.cls || '', spec: p.spec || '', team: p.team || '', active: true, pug: true };
+  }
+  return (PCACHE = { map, same });
+}
+const canon = pid => (pid && players().same[pid]) || pid || '';
+const getP = pid => players().map[canon(pid)];
+const clsVar = c => `--cls:${CLASS_COLOR[c] || 'var(--text)'}`;
+function pName(pid, fallback = {}) {
+  const p = getP(pid);
+  return `<button class="pl" data-act="openPlayer" data-p="${esc(canon(pid))}" style="${clsVar(p ? p.cls : fallback.cls)}">${esc(p ? p.name : fallback.pn || '?')}</button>`;
+}
+
+const weekBoxes = () => [...Object.values(R.weeks), ...Object.values((R.forty || {}).weeks || {})];
+const rosterDays = date => weekBoxes().flatMap(w => w.days || []).filter(d => d.date === date);
+function eventIds(date) {
+  const s = new Set(Object.keys((L.signups[date] || {}).events || {}));
+  for (const d of rosterDays(date)) {
+    String(d.eventId || '').split('+').filter(Boolean).forEach(x => s.add(x));
+    (d.events || []).forEach(e => e.id && s.add(String(e.id)));
+  }
+  return [...s].filter(x => /^\d+$/.test(x));
+}
+// Tilmeldte på en dato: { pid: status }. Signups hentet her på siden vinder over rosterets.
+function signups(date) {
+  const out = {};
+  for (const d of rosterDays(date)) {
+    for (const s of d.signups || []) out[canon(s.p)] = s.st;
+    for (const [p, st] of Object.entries(d.overrides || {})) if (st === 'none') delete out[canon(p)]; else out[canon(p)] = st;
+  }
+  for (const [p, st] of Object.entries((L.signups[date] || {}).people || {})) out[canon(p)] = st;
+  return out;
+}
+const isComing = st => st === 'yes' || st === 'late';
+function rosterFor(date, team) {
+  const s = new Set();
+  for (const w of weekBoxes()) for (const r of w.raids || []) {
+    if ((r.date === date || r.cont === date) && r.team && r.team.startsWith(team)) for (const e of r.roster || []) s.add(canon(e.p));
+  }
+  return s;
+}
+const nightKey = (date = UI.date, team = UI.team) => `${date}_${fbKey(team)}`;
+// Hvem er med: det man selv har valgt, ellers holdets roster, ellers holdets tilmeldte. Dem der fik loot tæller altid med.
+function nightPeople(date = UI.date, team = UI.team) {
+  const n = L.nights[nightKey(date, team)] || {};
+  let ids, from;
+  if (n.peopleSet) { ids = new Set(Object.keys(n.people || {}).map(canon)); from = 'your own list'; }
+  else {
+    ids = rosterFor(date, team); from = `the Team ${team} roster`;
+    if (!ids.size) {
+      const su = signups(date);
+      ids = new Set(Object.keys(su).filter(p => isComing(su[p]) && getP(p) && getP(p).team === team)); from = `Team ${team} players who signed up`;
+    }
+    if (!ids.size) from = '';
+    for (const p in n.people || {}) ids.add(canon(p));
+  }
+  for (const a of awards()) if (a.date === date && a.team === team && a.p) ids.add(a.p);
+  return { ids: [...ids].filter(getP).sort((a, b) => getP(a).name.localeCompare(getP(b).name)), from };
+}
+// En boss er nakket, når man har sat hak, eller når der er givet loot fra den samme aften
+function isKilled(boss, date = UI.date, team = UI.team) {
+  const k = ((L.nights[nightKey(date, team)] || {}).kills || {})[fbKey(boss)];
+  return k !== undefined ? k : Object.values(L.awards).some(a => a.date === date && a.team === team && a.boss === boss);
+}
+// Datoer der er raid på: fra rosteret og fra det der allerede er gemt
+const signupDates = () => weekBoxes().flatMap(w => w.days || []).filter(d => d.date <= today() && (d.signups || []).length).map(d => d.date);
+const raidDates = () => [...new Set([today(), UI.date, ...signupDates(), ...Object.values(L.awards).map(a => a.date).filter(Boolean)])].sort().reverse();
+const defaultDate = () => signupDates().sort().pop() || today(); // i dag hvis der er raid, ellers sidste raid
+
+// ---------- 5. Forslag ----------
+const WANT = { Tank: ['tank'], Healer: ['heal', 'caster'], Melee: ['phys'], Ranged: ['caster'] };
+const NO_STATS = { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
+function playerStats() {
+  const s = {};
+  for (const a of awards()) {
+    if (!a.p || a.type === 'de') continue;
+    const x = s[a.p] = s[a.p] || { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
+    const os = a.type === 'os', b = os ? x.osSlots : x.slots;
+    x[os ? 'os' : 'ms']++;
+    b[a.slot] = (b[a.slot] || 0) + 1;
+    x.items[a.item] = (x.items[a.item] || 0) + 1;
+    x.list.push(a);
+    if (!os && a.date > x.last) x.last = a.date;
+  }
+  return s;
+}
+// Kan spilleren bruge itemet? 0 = passer godt, 1 = kan bruges (lavere armor eller andre stats), 2 = kan ikke
+function fitOf(it, p) {
+  if (!CLASSES[p.cls]) return 1;
+  if (it.classes.length && !it.classes.includes(p.cls)) return 2;
+  let lvl = 0;
+  if (ARMOR.includes(it.kind)) {
+    const own = ARMOR.indexOf(CLASS_ARMOR[p.cls]), need = ARMOR.indexOf(it.kind);
+    if (need > own) return 2;
+    if (need < own) lvl = 1;
+  } else if (['Weapon', 'Off hand', 'Ranged', 'Relic'].includes(it.slot) && it.kind && !WEAPONS[p.cls].test(it.kind)) return 2;
+  const want = p.cls === 'Hunter' ? ['phys'] : WANT[roleOf(p)];
+  if (it.fit.length && want && !want.some(w => it.fit.includes(w))) lvl = 1;
+  return lvl;
+}
+function suggestions(it, pids) {
+  const st = playerStats();
+  return pids.map(getP).filter(Boolean)
+    .map(p => { const s = st[p.id] || NO_STATS; return { p, s, fit: fitOf(it, p), has: !!s.items[it.id] }; })
+    .sort((a, b) => a.fit - b.fit || a.has - b.has || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
+}
+
+// ---------- 6. Visninger ----------
+const UI = {
+  tab: location.hash.slice(1) || 'raid', team: 'A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', q: '',
+  dlg: null, imp: null, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+};
+try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
+if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
+const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly })); } catch (e) { /* ignorer */ } };
+
+const img = (icon, s = '') => `<img class="ic ${s}" src="https://wow.zamimg.com/images/wow/icons/medium/${encodeURIComponent(icon || 'inv_misc_questionmark')}.jpg" alt="" loading="lazy">`;
+const wh = id => `https://www.wowhead.com/forever/item=${+id}`;
+function itemLink(a, icon = true) {
+  const it = getItem(a.item);
+  return `<a class="q${it ? +it.q : 4}" href="${wh(a.item)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:600">${icon ? img(it && it.icon, 's') : ''}${esc(it ? it.name : a.name || 'Item ' + a.item)}</a>`;
+}
+const typeTag = t => `<span class="tag ${esc(t)}" title="${esc(TYPES[t])}">${esc(t).toUpperCase()}</span>`;
+const typeLine = it => [it.slot !== 'Other' ? it.slot : '', it.kind, it.ilvl ? 'ilvl ' + it.ilvl : ''].filter(Boolean).join(' · ');
+
+function teamBar(extra = '', all = false) {
+  const isAll = all && UI.scope === 'all';
+  return `<div class="row teambar"><div class="teams">${teamList().map(t => `<button class="${UI.team === t && !isAll ? 'active' : ''}" data-act="team" data-t="${esc(t)}">Team ${esc(t)}</button>`).join('')}${all ? `<button class="${isAll ? 'active' : ''}" data-act="team" data-t="">All</button>` : ''}</div>${extra}</div>`;
+}
+const raidSeg = () => `<div class="seg">${Object.entries(RAIDS).map(([k, r]) => `<button class="${UI.raid === k ? 'active' : ''}" data-act="raid" data-r="${k}">${esc(r.name)}</button>`).join('')}</div>`;
+
+function filterItems(ignoreKilled) {
+  const q = norm(UI.q);
+  return allItems().filter(it => {
+    if (q) { if (!norm(it.name).includes(q) && !norm(it.boss).includes(q)) return false; } // søgning leder i alle raids
+    else {
+      if (it.raid !== UI.raid) return false;
+      if (UI.boss) { if (it.boss !== UI.boss) return false; }
+      else if (!ignoreKilled && UI.killedOnly && !NON_BOSS.includes(it.boss) && !isKilled(it.boss)) return false;
+    }
+    if (UI.slot && it.slot !== UI.slot) return false;
+    return !UI.kind || it.kind === (UI.kind === 'token' ? 'Tier token' : UI.kind);
+  });
+}
+const itemFilters = () => `<div class="row filters">
+    <input type="text" id="q" data-inp="q" value="${esc(UI.q)}" placeholder="Search item or boss in all raids…" autocomplete="off">
+    <select data-chg="slot" aria-label="Slot"><option value="">All slots</option>${SLOTS.map(s => opt(s, s, UI.slot)).join('')}</select>
+    <select data-chg="kind" aria-label="Type"><option value="">All types</option>${ARMOR.map(s => opt(s, s, UI.kind)).join('')}${opt('token', 'Tier tokens', UI.kind)}</select>
+  </div>`;
+function itemGroups(items, perItem) {
+  const g = {}, raidNo = Object.keys(RAIDS);
+  for (const it of items) (g[it.raid + '|' + it.boss] = g[it.raid + '|' + it.boss] || []).push(it);
+  return Object.values(g)
+    .sort(([a], [b]) => raidNo.indexOf(a.raid) - raidNo.indexOf(b.raid) || bossOrder(a.raid, a.boss) - bossOrder(b.raid, b.boss))
+    .map(list => {
+      const { raid, boss } = list[0];
+      list.sort((x, y) => SLOTS.indexOf(x.slot) - SLOTS.indexOf(y.slot) || x.name.localeCompare(y.name));
+      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span></div><div class="items">${list.map(perItem).join('')}</div>`;
+    }).join('');
+}
+// Ét item i listen. sub = ekstra linje (hvem har fået det), n = antal gange givet
+const itemCard = (it, act, sub, n, on) => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${sub ? `<span class="small">${esc(sub)}</span>` : ''}</span>${n ? `<span class="cnt" title="Given ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
+const winner = a => (a.p ? (getP(a.p) || { name: a.pn }).name : 'Disenchanted');
+
+function viewRaid() {
+  const aw = awards().filter(a => a.team === UI.team), night = aw.filter(a => a.date === UI.date);
+  const total = {}; for (const a of aw) total[a.item] = (total[a.item] || 0) + 1;
+  const bosses = RAIDS[UI.raid].bosses, killed = new Set(bosses.filter(b => isKilled(b)));
+  const items = filterItems(), people = nightPeople(), su = signups(UI.date);
+  const card = it => { const now = night.filter(a => a.item === it.id); return itemCard(it, 'openItem', now.length ? '→ ' + now.map(winner).join(', ') : '', total[it.id], now.length); };
+  return teamBar(`<input type="date" data-chg="date" value="${esc(UI.date)}" aria-label="Raid date">
+      <select data-chg="date" aria-label="Raid nights">${raidDates().map(d => opt(d, fmtDay(d) + (d === today() ? ' (today)' : ''), UI.date)).join('')}</select>
+      <span class="spacer"></span><span class="pill ${night.length ? 'ok' : ''}">${plural(night.length, 'item')} given this night</span>`)
+    + `<div class="card"><div class="row">${raidSeg()}<span class="pill ${killed.size ? 'ok' : ''}">${killed.size}/${bosses.length} killed</span><span class="spacer"></span>
+        <div class="seg"><button class="${!UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="">All bosses</button><button class="${UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="1">Killed only</button></div></div>
+      <div class="bosses">${bosses.map(b => `<div class="boss ${killed.has(b) ? 'dead' : ''} ${UI.boss === b ? 'sel' : ''}"><button class="kill" data-act="kill" data-b="${esc(b)}" title="${killed.has(b) ? 'Killed – click to undo' : 'Mark as killed'}" aria-label="${esc(b)} killed" aria-pressed="${killed.has(b)}">✓</button><button class="nm" data-act="boss" data-b="${esc(b)}" title="Show only loot from ${esc(b)}">${esc(b)}</button></div>`).join('')}</div></div>
+    <div class="cols"><div class="card">${itemFilters()}${items.length ? itemGroups(items, card) : `<div class="empty">${UI.q ? 'No item matches your search.' : UI.killedOnly && !killed.size ? 'No bosses are marked as killed yet. Tick ✓ on a boss above.' : 'No items match the filters.'}<br><br><button class="btn" data-act="addItem">＋ Add an item by Wowhead ID</button></div>`}</div>
+    <div>
+      <div class="card"><h3>Given this night</h3>${night.length ? night.map(awardRow).join('') : '<p class="muted" style="margin:8px 0 0">Nothing yet. Click an item to give it to someone.</p>'}</div>
+      <div class="card"><div class="row"><h3>In the raid</h3><span class="muted">${people.ids.length}</span><span class="spacer"></span><button class="btn small" data-act="addPlayer">＋ Add player</button></div>
+        <p class="small muted" style="margin:6px 0 0">${people.from ? `From ${esc(people.from)}.` : 'No roster or signups found for this date.'} <button class="link" data-act="pickPeople">Choose who is in</button> · <button class="link" data-act="refreshSignups">${UI.busy ? 'Fetching…' : 'Fetch signups'}</button></p>
+        <div class="people">${people.ids.map(pid => `<span class="person">${pName(pid)}${su[pid] && !isComing(su[pid]) ? `<span class="tag bad">${esc(su[pid])}</span>` : ''}${getP(pid).pug && !getP(pid).team ? '<span class="tag">pug</span>' : ''}<button class="icon-x" data-act="dropPerson" data-p="${esc(pid)}" title="Not in this raid" aria-label="Remove ${esc(getP(pid).name)}">✕</button></span>`).join('')}</div></div>
+    </div></div>`;
+}
+const awardBtns = a => `<button class="icon-x" data-act="editAward" data-id="${esc(a.id)}" title="Edit" aria-label="Edit">✎</button><button class="icon-x" data-act="delAward" data-id="${esc(a.id)}" title="Delete" aria-label="Delete">✕</button>`;
+function awardRow(a) {
+  const it = getItem(a.item);
+  return `<div class="aw">${img(it && it.icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${a.p ? pName(a.p, a) : 'Disenchanted / bank'} · ${esc(a.boss || 'unknown boss')}</span></span>${typeTag(a.type)}${awardBtns(a)}</div>`;
+}
+
+function viewPlayers() {
+  const st = playerStats(), all = UI.scope === 'all', q = norm(UI.q);
+  const gotHere = new Set(awards().filter(a => a.team === UI.team).map(a => a.p));
+  const val = (p, k) => { const s = st[p.id] || NO_STATS; return ['ms', 'os', 'last'].includes(k) ? s[k] : s.slots[k] || 0; };
+  const list = Object.values(players().map)
+    .filter(p => (all ? p.active || st[p.id] : (p.team === UI.team && p.active) || gotHere.has(p.id)) && (!q || norm(p.name + p.cls).includes(q)))
+    .sort((a, b) => {
+      const x = val(a, UI.sort), y = val(b, UI.sort);
+      return (UI.sort !== 'name' && x !== y ? (y > x ? 1 : -1) : 0) || a.name.localeCompare(b.name);
+    });
+  const h = (k, l) => `<th><button class="${UI.sort === k ? 'on' : ''}" data-act="sort" data-k="${esc(k)}">${esc(l)}</button></th>`;
+  const sum = k => list.reduce((n, p) => n + val(p, k), 0), dot = '<span class="z">·</span>';
+  return teamBar(`<span class="spacer"></span><input type="text" id="q" data-inp="q" value="${esc(UI.q)}" placeholder="Search player or class…"><button class="btn" data-act="addPlayer">＋ Add player</button>`, true)
+    + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, from all raids. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, or a heading to sort.</p>
+    <div class="table-wrap"><table class="matrix"><thead><tr>${h('name', 'Player')}${h('ms', 'MS')}${h('os', 'OS')}${SLOTS.map(s => h(s, s)).join('')}${h('last', 'Last MS')}</tr></thead><tbody>${list.map(p => {
+      const s = st[p.id] || NO_STATS;
+      return `<tr><td>${pName(p.id)} <span class="small muted">${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
+    }).join('') || `<tr><td colspan="${SLOTS.length + 4}" class="empty">No players here yet.</td></tr>`}</tbody>${list.length ? `<tfoot><tr><td><b>Total</b></td><td class="tot">${sum('ms')}</td><td>${sum('os')}</td>${SLOTS.map(s => `<td><b>${sum(s)}</b></td>`).join('')}<td></td></tr></tfoot>` : ''}</table></div></div>`;
+}
+
+function historyList() {
+  const h = UI.h, q = norm(h.q);
+  return awards().filter(a => (UI.scope === 'all' || a.team === UI.team) && (!h.slot || a.slot === h.slot) && (!h.raid || a.raid === h.raid) && (!h.boss || a.boss === h.boss) && (!h.type || a.type === h.type)
+    && (!q || [winner(a), a.name, a.note].some(x => norm(x).includes(q))));
+}
+function viewHistory() {
+  const list = historyList(), h = UI.h, bySlot = {};
+  list.forEach(a => { if (a.type !== 'de') bySlot[a.slot] = (bySlot[a.slot] || 0) + 1; });
+  return teamBar(`<span class="spacer"></span><button class="btn" data-act="exportCsv">Download CSV</button><button class="btn" data-act="exportJson">Download backup</button>`, true)
+    + `<div class="card"><div class="row filters"><input type="text" id="hq" data-inp="h.q" value="${esc(h.q)}" placeholder="Search player, item or note…">
+      <select data-chg="h.raid" aria-label="Raid"><option value="">All raids</option>${Object.entries(RAIDS).map(([k, r]) => opt(k, r.name, h.raid)).join('')}</select>
+      ${h.raid ? `<select data-chg="h.boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[h.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, h.boss)).join('')}</select>` : ''}
+      <select data-chg="h.slot" aria-label="Slot"><option value="">All slots</option>${SLOTS.map(s => opt(s, s, h.slot)).join('')}</select>
+      <select data-chg="h.type" aria-label="Type"><option value="">MS, OS and DE</option>${Object.entries(TYPES).map(([k, v]) => opt(k, v, h.type)).join('')}</select></div>
+    <div class="pills" style="margin-bottom:12px"><span class="pill info">${plural(list.length, 'item')}</span>${SLOTS.filter(s => bySlot[s]).map(s => `<span class="pill">${s} <b>${bySlot[s]}</b></span>`).join('')}</div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Team</th><th>Player</th><th>Item</th><th>Slot</th><th>Boss</th><th>Type</th><th>Note</th><th></th></tr></thead><tbody>${list.slice(0, UI.more).map(a => `<tr><td class="nowrap">${fmtDay(a.date)}</td><td>${esc(a.team)}</td><td>${a.p ? pName(a.p, a) : '<span class="muted">–</span>'}</td><td>${itemLink(a)}</td><td>${esc(a.slot)}</td><td>${esc(a.boss)}</td><td>${typeTag(a.type)}</td><td class="small muted">${esc(a.note)}</td><td class="nowrap">${awardBtns(a)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No loot matches.</td></tr>'}</tbody></table></div>
+    ${list.length > UI.more ? `<button class="btn wide" data-act="more">Show more (${list.length - UI.more} left)</button>` : ''}</div>`;
+}
+
+function viewTable() {
+  const by = {};
+  for (const a of awards()) if (UI.scope === 'all' || a.team === UI.team) (by[a.item] = by[a.item] || []).push(a);
+  const card = it => { const l = by[it.id] || []; return itemCard(it, 'itemInfo', [...new Set(l.map(winner))].join(', '), l.length, l.length); };
+  return teamBar('<span class="spacer"></span><button class="btn" data-act="addItem">＋ Add item</button>', true)
+    + `<div class="card"><div class="row" style="margin-bottom:12px">${raidSeg()}<select data-chg="boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[UI.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, UI.boss)).join('')}</select></div>${itemFilters()}
+    ${itemGroups(filterItems(true), card) || '<div class="empty">No items match the filters.</div>'}</div>`;
+}
+
+function viewImport() {
+  const imp = UI.imp;
+  if (!imp) return teamBar() + `<div class="card"><h3 style="margin-bottom:8px">Import from an addon</h3>
+    <p class="muted" style="margin:0 0 10px">After the raid, copy the export from the loot master's addon and paste it here. Nothing is saved before you have checked the list.</p>
+    <p style="margin:0 0 6px"><b>Gargul</b> – type <span class="mono">/gl export</span>, pick the raid date and copy the text. TMB, JSON and DFT all work; JSON has the most detail.</p>
+    <p style="margin:0 0 12px"><b>RCLootCouncil</b> – type <span class="mono">/rc history</span>, choose CSV, TSV or JSON, press Export and copy the text.</p>
+    <textarea class="big" id="imp-text" aria-label="Addon export" placeholder="Paste the export here (Ctrl+V)">${esc(UI.impText || '')}</textarea>
+    <div class="row" style="margin-top:10px"><button class="btn primary" data-act="impRead">Read the list</button><span class="muted small">You can paste the same export twice: items already saved are skipped.</span></div></div>`;
+  const pl = Object.values(players().map).sort((a, b) => a.name.localeCompare(b.name)), on = imp.rows.filter(r => r.on).length;
+  const status = r => (r.dup ? '<span class="pill">Already saved</span>' : !r.date ? '<span class="pill bad">Pick a date</span>' : r.how === 'guess' ? '<span class="pill warn">Check the name</span>' : r.raw && !r.p ? '<span class="pill info">New player</span>' : '<span class="pill ok">Ready</span>');
+  return teamBar(`<span class="muted">The items are saved for <b style="color:var(--text)">Team ${esc(UI.team)}</b>. Switch here if it was the other team.</span>`)
+    + `<div class="card"><div class="row" style="margin-bottom:10px"><h3>${plural(imp.rows.length, 'item')} from ${esc(imp.source)}</h3>${imp.bad ? `<span class="pill warn">${plural(imp.bad, 'line')} could not be read</span>` : ''}<span class="spacer"></span><button class="btn" data-act="impCancel">Cancel</button><button class="btn primary" data-act="impSave" ${on ? '' : 'disabled'}>Save ${plural(on, 'item')}</button></div>
+    <div class="table-wrap"><table><thead><tr><th></th><th>Date</th><th>Name in addon</th><th>Player</th><th>Item</th><th>Boss</th><th>Type</th><th>Status</th></tr></thead><tbody>${imp.rows.map((r, i) => {
+      const it = getItem(r.item);
+      return `<tr class="${r.on ? '' : 'skip'}"><td><input type="checkbox" data-chg="impOn" data-i="${i}" ${r.on ? 'checked' : ''} aria-label="Import this item"></td><td><input type="date" data-chg="impDate" data-i="${i}" value="${esc(r.date)}" aria-label="Date"></td><td>${esc(r.raw || '–')}</td>
+      <td>${r.raw ? `<select data-chg="impP" data-i="${i}" aria-label="Player">${opt('', '＋ New player: ' + bareName(r.raw), r.p)}${pl.map(p => opt(p.id, p.name + (p.cls ? ` (${p.cls})` : ''), r.p)).join('')}</select>` : '<span class="muted">–</span>'}</td>
+      <td>${itemLink({ item: r.item, name: r.name })}</td><td>${esc(it ? it.boss : r.boss) || '<span class="muted">unknown</span>'}</td><td><select data-chg="impType" data-i="${i}" aria-label="Type">${Object.keys(TYPES).map(t => opt(t, t.toUpperCase(), r.type)).join('')}</select></td><td>${status(r)}</td></tr>`;
+    }).join('')}</tbody></table></div></div>`;
+}
+
+const VIEWS = { raid: viewRaid, players: viewPlayers, history: viewHistory, table: viewTable, import: viewImport };
+const banner = () => (!CLOUD.rules ? '' : `<div class="banner"><b>Loot is only saved in this browser.</b> The shared database does not allow the new loot data yet. The owner opens Firebase → Realtime Database → Rules, adds the block below next to <span class="mono">"roster"</span>, presses Publish and reloads this page. Everything saved here is then sent to the shared database by itself.<pre>"loot": {
+  ".read":  (same text as in "roster"),
+  ".write": (same text as in "roster")
+},</pre></div>`);
+function render() {
+  if (!VIEWS[UI.tab]) UI.tab = 'raid';
+  if (!teamList().includes(UI.team)) UI.team = teamList()[0];
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === UI.tab));
+  const a = document.activeElement, id = a && a.id, sel = a && a.selectionStart;
+  if ($('imp-text')) UI.impText = $('imp-text').value;
+  const top = (document.querySelector('.give-list') || {}).scrollTop || 0;
+  $('view').innerHTML = banner() + VIEWS[UI.tab]();
+  renderDialog();
+  const gl = document.querySelector('.give-list'); if (gl) gl.scrollTop = top;
+  // Behold markøren i søgefeltet, når listen tegnes igen
+  if (id && $(id) && $(id) !== document.activeElement) { $(id).focus(); try { $(id).setSelectionRange(sel, sel); } catch (e) { /* ikke et tekstfelt */ } }
+}
+
+// ---------- 7. Vinduer ----------
+function renderDialog() {
+  const d = $('dialog'), m = UI.dlg;
+  if (!m) { d.hidden = true; d.innerHTML = ''; d.dataset.k = ''; return; }
+  // Formularer tegnes kun én gang, så man ikke mister det man skriver, når andre gemmer
+  const key = m.kind + (m.id || '');
+  if (m.form && d.dataset.k === key && !d.hidden) return;
+  d.hidden = false; d.dataset.k = key;
+  d.innerHTML = `<div class="dialog ${m.form ? '' : 'wide'}" role="dialog" aria-modal="true">${DIALOGS[m.kind](m)}</div>`;
+}
+const openDlg = m => { UI.dlg = m; $('dialog').dataset.k = ''; renderDialog(); };
+const closeDlg = () => openDlg((UI.dlg && UI.dlg.back) || null);
+const closeBtn = '<button class="icon-btn" data-act="close" aria-label="Close">✕</button>';
+const itemHead = it => `<div class="row" style="flex-wrap:nowrap">${img(it.icon)}<span class="it-t wrap"><a class="q${+it.q}" href="${wh(it.id)}" target="_blank" rel="noopener" style="font-size:16px;font-weight:700;text-decoration:none">${esc(it.name)}</a><span class="small muted">${esc(typeLine(it))} · drops from <b class="inl">${esc(it.boss || 'unknown')}</b>${RAIDS[it.raid] ? ` (${esc(RAIDS[it.raid].name)})` : ''}</span></span>${closeBtn}</div>`;
+const specOpts = cur => '<option value="">Class / spec…</option>' + Object.entries(CLASSES).map(([c, s]) => `<optgroup label="${c}">${Object.keys(s).map(x => opt(c + ':' + x, `${c} – ${x}`, cur)).join('')}</optgroup>`).join('');
+const teamOpts = cur => teamList().map(t => opt(t, 'Team ' + t, cur)).join('');
+const DIALOGS = {
+  // Giv et item: foreslåede spillere øverst
+  give(m) {
+    const it = getItem(m.id), inRaid = nightPeople().ids, everyone = m.all || !inRaid.length, q = norm(m.q);
+    const list = suggestions(it, everyone ? Object.values(players().map).filter(p => p.active).map(p => p.id) : inRaid).filter(x => !q || norm(x.p.name + x.p.cls).includes(q));
+    const usable = list.filter(x => x.fit < 2), shown = m.unfit || q ? list : usable;
+    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
+    return itemHead(it) + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">Team ${esc(UI.team)} · ${fmtDay(UI.date)}</span></div>
+      ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
+      <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button></div>
+      <p class="small muted" style="margin:10px 0 0">Suggested order: right armor and stats → does not have it → fewest main-spec items → fewest in this slot → longest since last item.</p>
+      <div class="give-list">${shown.map(row).join('') || '<div class="empty">No one found.</div>'}
+      ${shown.length < list.length ? `<button class="link" data-act="giveUnfit" style="padding:10px 4px">Show ${list.length - usable.length} who cannot use it</button>` : ''}</div>`}`;
+  },
+  info(m) {
+    const it = getItem(m.id), l = awards().filter(a => a.item === it.id);
+    return itemHead(it) + `<p style="margin:14px 0 6px"><b>Given ${plural(l.length, 'time')}</b></p><div class="give-list">${l.map(a => `<div class="aw"><span style="width:90px" class="muted">${fmtDay(a.date)}</span><span class="it-t">${a.p ? pName(a.p, a) : 'Disenchanted / bank'} <span class="muted">Team ${esc(a.team)}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No one has got it yet.</p>'}</div>${L.items[it.id] && !BASE_ITEMS.has(it.id) ? `<div class="actions"><button class="btn danger" data-act="delItem" data-id="${it.id}">Remove from the loot table</button></div>` : ''}`;
+  },
+  player(m) {
+    const p = getP(m.id); if (!p) return '<p>Player not found.</p><div class="actions"><button class="btn" data-act="close">Close</button></div>';
+    const s = playerStats()[p.id] || NO_STATS;
+    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${esc([p.spec, p.cls].filter(Boolean).join(' '))}${p.team ? ' · Team ' + esc(p.team) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
+      <div class="pills" style="margin:12px 0"><span class="pill ok">${s.ms} main spec</span><span class="pill warn">${s.os} off-spec</span>${SLOTS.filter(k => s.slots[k] || s.osSlots[k]).map(k => `<span class="pill">${k} <b>${(s.slots[k] || 0) + (s.osSlots[k] || 0)}</b></span>`).join('')}</div>
+      <div class="give-list">${s.list.map(a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), 'Team ' + a.team, a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
+  },
+  addPlayer(m) {
+    const p = (m.id && L.players[m.id]) || {};
+    return `<h3>${m.id ? 'Edit player' : 'Add player'}</h3><div class="form"><label for="np-name">Character</label><input type="text" id="np-name" value="${esc(p.name || m.name || '')}" autocomplete="off"><label for="np-spec">Class</label><select id="np-spec">${specOpts(p.cls ? p.cls + ':' + p.spec : '')}</select><label for="np-team">Belongs to</label><select id="np-team">${opt('', 'Pug / no team', p.team || '')}${teamOpts(p.team)}</select></div>
+      <p class="small muted">${m.id ? 'Their loot history follows along.' : `Added to the raid on ${fmtDay(UI.date)} for Team ${esc(UI.team)}. Regular raiders are best added on the Raid Roster.`}</p><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="savePlayer">Save</button></div>`;
+  },
+  editAward(m) {
+    const a = L.awards[m.id], cur = canon(a.p);
+    return `<h3>${itemLink(a)}</h3><div class="form"><label for="ea-p">Player</label><select id="ea-p">${opt('', 'No one (disenchanted / bank)', cur)}${cur && !getP(cur) ? opt(cur, a.pn, cur) : ''}${Object.values(players().map).sort((x, y) => x.name.localeCompare(y.name)).map(p => opt(p.id, p.name, cur)).join('')}</select><label for="ea-type">Type</label><select id="ea-type">${Object.entries(TYPES).map(([k, v]) => opt(k, v, a.type)).join('')}</select><label for="ea-team">Team</label><select id="ea-team">${teamOpts(a.team)}</select><label for="ea-date">Date</label><input type="date" id="ea-date" value="${esc(a.date)}"><label for="ea-note">Note</label><input type="text" id="ea-note" value="${esc(a.note || '')}"></div>
+      <p class="small muted">Saved by ${esc((a.by || 'this browser').split('@')[0])}${a.src ? ' · from ' + esc(a.src) : ''}</p><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="saveAward">Save</button></div>`;
+  },
+  addItem() {
+    return `<h3>Add an item to the loot table</h3><p class="small muted">Paste the item's Wowhead link or ID. Name, icon and slot are looked up for you.</p><div class="form"><label for="ni-id">Wowhead link / ID</label><input type="text" id="ni-id" placeholder="https://www.wowhead.com/forever/item=…"><label for="ni-boss">Drops from</label><select id="ni-boss">${opt('', 'Use what Wowhead says', '')}${Object.entries(RAIDS).map(([k, r]) => `<optgroup label="${esc(r.name)}">${r.bosses.concat('Raid Trash').map(b => opt(k + ':' + b, b, '')).join('')}</optgroup>`).join('')}</select></div><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="saveItem">Add</button></div>`;
+  },
+  people(m) {
+    const su = signups(UI.date), q = norm(m.q), on = new Set(nightPeople().ids);
+    const list = Object.values(players().map).filter(p => p.active && (!q || norm(p.name + p.cls).includes(q)))
+      .sort((a, b) => (m.order[a.id] ?? 3) - (m.order[b.id] ?? 3) || a.name.localeCompare(b.name));
+    return `<div class="row"><h3 style="margin:0">Who is in the raid?</h3><span class="muted">${on.size} chosen</span><span class="spacer"></span>${closeBtn}</div>
+      <div class="row" style="margin-top:8px"><input type="text" id="pp-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="peopleSignups">Add everyone signed up</button><button class="btn" data-act="peopleReset">Use the roster again</button></div>
+      <div class="give-list">${list.map(p => `<label class="aw" style="cursor:pointer"><input type="checkbox" data-chg="person" data-p="${esc(p.id)}" ${on.has(p.id) ? 'checked' : ''}><span class="it-t"><span class="pl" style="${clsVar(p.cls)}">${esc(p.name)}</span> <span class="muted">${esc(p.spec || p.cls)}${p.team ? ' · Team ' + esc(p.team) : ''}</span></span>${su[p.id] ? `<span class="pill ${isComing(su[p.id]) ? 'ok' : 'warn'}">${esc(su[p.id] === 'yes' ? 'signed up' : su[p.id])}</span>` : ''}</label>`).join('')}</div>
+      <div class="row" style="margin-top:12px"><input type="text" id="ev-link" value="${esc(m.ev || '')}" data-inp="dlg.ev" placeholder="Raid-Helper event link – fetches signups for this date" class="grow"><button class="btn" data-act="fetchEvent">Fetch</button></div>`;
+  },
+};
+
+// ---------- 8. Handlinger ----------
+const ACT = {};
+const go = () => { saveUI(); render(); };
+ACT.tab = d => { UI.tab = d.tab; UI.q = ''; UI.boss = ''; history.replaceState(null, '', '#' + d.tab); go(); scrollTo(0, 0); };
+ACT.team = d => { if (d.t) { UI.team = d.t; UI.scope = 'team'; } else UI.scope = 'all'; go(); };
+ACT.raid = d => { UI.raid = d.r; UI.boss = ''; UI.q = ''; go(); };
+ACT.boss = d => { UI.boss = UI.boss === d.b ? '' : d.b; UI.q = ''; go(); };
+ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
+ACT.kill = d => write({ [`nights/${nightKey()}/kills/${fbKey(d.b)}`]: !isKilled(d.b) });
+ACT.sort = d => { UI.sort = d.k; render(); };
+ACT.more = () => { UI.more += 200; render(); };
+ACT.close = closeDlg;
+ACT.undo = () => { const u = UNDO; $('toast').hidden = true; UNDO = null; if (u) write(u); };
+ACT.openItem = d => openDlg({ kind: 'give', id: +d.id, type: 'ms', q: '' });
+ACT.itemInfo = d => openDlg({ kind: 'info', id: +d.id });
+ACT.openPlayer = d => { if (getP(d.p)) openDlg({ kind: 'player', id: d.p, back: UI.dlg }); };
+ACT.giveType = d => { UI.dlg.type = d.v; renderDialog(); };
+ACT.giveAll = () => { UI.dlg.all = !UI.dlg.all; renderDialog(); };
+ACT.giveUnfit = () => { UI.dlg.unfit = true; renderDialog(); };
+// Navn, slot og boss gemmes med, så historikken holder, selv hvis tabellen eller rosteret ændres
+function makeAward(itemId, pid, type, extra = {}) {
+  const it = getItem(itemId), p = getP(pid);
+  return {
+    team: UI.team, date: UI.date, item: it ? it.id : +itemId, name: it ? it.name : '', slot: it ? it.slot : 'Other', raid: it ? it.raid || '' : '', boss: it ? it.boss || '' : '',
+    p: pid || '', pn: p ? p.name : '', cls: p ? p.cls : '', type, at: Date.now(), by: CLOUD.user ? CLOUD.user.email : '', ...extra,
+  };
+}
+ACT.give = d => {
+  const m = UI.dlg, id = 'awards/' + uid(), a = makeAward(m.id, d.p, d.p ? m.type : 'de');
+  UI.dlg = null;
+  write({ [id]: a });
+  toast(`${a.name} → ${a.pn || 'disenchanted / bank'}`, { [id]: null });
+};
+ACT.delAward = d => {
+  const a = L.awards[d.id]; if (!a) return;
+  write({ ['awards/' + d.id]: null });
+  toast(`Deleted ${a.name} (${a.pn || 'disenchanted'})`, { ['awards/' + d.id]: a });
+};
+ACT.editAward = d => { if (L.awards[d.id]) openDlg({ kind: 'editAward', form: true, id: d.id }); };
+ACT.saveAward = () => {
+  const id = UI.dlg.id, a = L.awards[id], pid = $('ea-p').value, date = $('ea-date').value;
+  if (!a) { closeDlg(); return toast('This item was deleted by someone else'); }
+  if (!date) return toast('Pick a date');
+  const p = getP(pid), keep = pid && !p; // spilleren findes ikke længere: behold navnet
+  const ch = { ...a, p: pid, pn: p ? p.name : keep ? a.pn : '', cls: p ? p.cls : keep ? a.cls : '', type: pid ? $('ea-type').value : 'de', team: $('ea-team').value, date, note: $('ea-note').value.trim() };
+  UI.dlg = null;
+  write({ ['awards/' + id]: ch });
+};
+ACT.addPlayer = () => openDlg({ kind: 'addPlayer', form: true, back: UI.dlg, name: UI.dlg ? UI.dlg.q : '' });
+ACT.editPlayer = d => openDlg({ kind: 'addPlayer', form: true, id: d.p, back: UI.dlg });
+ACT.savePlayer = () => {
+  const m = UI.dlg, name = $('np-name').value.trim(), [cls, spec] = $('np-spec').value.split(':');
+  if (!name) return toast('Write the character name');
+  const same = Object.values(players().map).find(p => norm(p.name) === norm(name) && p.id !== m.id);
+  if (same && m.id) return toast(`${same.name} already exists`);
+  const id = m.id || (same ? same.id : 'm_' + uid()), ch = {};
+  if (!same) ch['players/' + id] = { name, cls: cls || '', spec: spec || '', team: $('np-team').value };
+  if (!m.id) ch[`nights/${nightKey()}/people/${id}`] = true;
+  if (m.back) m.back.q = '';
+  UI.dlg = m.back || null;
+  write(ch);
+  if (same) toast(`${same.name} is already in the list – added to the raid`);
+};
+// Første gang man retter listen, gemmes hele listen som den ser ud
+function setPeople(ids) {
+  const k = 'nights/' + nightKey();
+  write({ [k + '/people']: Object.fromEntries(ids.map(p => [p, true])), [k + '/peopleSet']: true });
+}
+const gotLootTonight = pid => awards().some(a => a.date === UI.date && a.team === UI.team && a.p === pid);
+ACT.dropPerson = d => {
+  if (gotLootTonight(d.p)) return toast('This player got loot this night, so they stay on the list');
+  setPeople(nightPeople().ids.filter(p => p !== d.p));
+};
+ACT.pickPeople = () => {
+  const on = new Set(nightPeople().ids), su = signups(UI.date), order = {};
+  for (const p in players().map) order[p] = on.has(p) ? 0 : isComing(su[p]) ? 1 : su[p] ? 2 : 3;
+  openDlg({ kind: 'people', q: '', order });
+};
+ACT.peopleSignups = () => {
+  const su = signups(UI.date), add = Object.keys(su).filter(p => isComing(su[p]) && getP(p));
+  if (!add.length) return toast('No signups found for this date. Paste the event link below.');
+  setPeople([...new Set([...nightPeople().ids, ...add])]);
+};
+ACT.peopleReset = () => { const k = 'nights/' + nightKey(); write({ [k + '/people']: null, [k + '/peopleSet']: null }); };
+
+// Signups direkte fra Raid-Helper (samme adresse som rosteret bruger)
+async function fetchSignups(ids, date) {
+  const people = {}, events = {}, ch = {}, rank = ['yes', 'late', 'tentative', 'bench', 'absence'];
+  for (const id of ids) {
+    const res = await fetch(`https://raid-helper.xyz/api/v4/events/${id}`);
+    if (!res.ok) throw new Error(`Raid-Helper answered ${res.status}`);
+    const j = await res.json(), list = j.signUps || j.signups;
+    if (!Array.isArray(list)) throw new Error('there are no signups in that event');
+    events[id] = true;
+    for (const x of list) {
+      const pid = String(x.userId ?? x.userid ?? ''); if (!/^\d+$/.test(pid)) continue;
+      const raw = String(x.specName ?? x.spec ?? ''); let cls = String(x.className ?? x.class ?? '');
+      const st = rank.slice(1).includes(cls.toLowerCase()) ? cls.toLowerCase() : 'yes';
+      if (!CLASSES[cls]) cls = SPEC_CLASS[raw] || '';
+      if (!people[pid] || rank.indexOf(st) < rank.indexOf(people[pid])) people[pid] = st;
+      if (R.players[pid] || L.players[pid]) continue;
+      // Ukendt spiller: "Jonas | Karakter" → "Karakter", som på rosteret
+      const spec = raw.replace(/1$/, ''), parts = String(x.name || '').replace(/\([^)]*\)/g, ' ').split(/\s+-\s+|\s*[/\\|]+\s*/).map(s => s.trim()).filter(Boolean);
+      ch['players/' + pid] = { name: parts.pop() || 'Unknown', cls, spec: cls && CLASSES[cls][spec] ? spec : '', team: '' };
+    }
+  }
+  ch['signups/' + date] = { people, events, at: Date.now() };
+  write(ch);
+  return Object.values(people).filter(isComing).length;
+}
+async function runFetch(ids) {
+  if (UI.busy) return;
+  const date = UI.date; UI.busy = true; render();
+  try { const n = await fetchSignups(ids, date); toast(`${n} signed up for ${fmtDay(date)}`); }
+  catch (e) { toast('Could not fetch signups: ' + e.message); }
+  UI.busy = false; render();
+}
+ACT.refreshSignups = () => {
+  const ids = eventIds(UI.date);
+  if (ids.length) return runFetch(ids);
+  ACT.pickPeople(); toast('No Raid-Helper event is known for this date. Paste its link at the bottom.');
+};
+ACT.fetchEvent = () => {
+  const ids = $('ev-link').value.match(/\d{15,21}/g);
+  if (!ids) return toast('Paste the event link or ID from Raid-Helper');
+  UI.dlg.ev = '';
+  return runFetch([...new Set([...eventIds(UI.date), ids[ids.length - 1]])]);
+};
+
+// Items der mangler i tabellen: slå op på Wowhead (kun item-ID'et sendes)
+async function lookupItem(id) {
+  const res = await fetch(`https://nether.wowhead.com/forever/tooltip/item/${+id}`);
+  if (!res.ok) throw new Error('Wowhead does not know item ' + id);
+  const j = await res.json(), html = j.tooltip || '', doc = new DOMParser().parseFromString(html, 'text/html'), txt = doc.body.textContent;
+  const m = html.match(/<table width="100%"><tr><td>([^<]+)<\/td>/) || html.match(/<!--ue--><br>([A-Z][\w -]+)</), s0 = m ? m[1] : '';
+  const k0 = (html.match(/<!--scstart[\d:]+--><span class="q1">([^<]+)/) || [])[1] || '';
+  let slot = 'Other', kind = k0;
+  if (/One-Hand|Main Hand|Two-Hand/.test(s0)) { slot = 'Weapon'; kind = `${s0} ${k0}`.trim(); }
+  else if (/Off.?hand/i.test(s0)) { slot = 'Off hand'; kind = k0 || 'Held'; }
+  else if (/Ranged|Thrown/.test(s0)) slot = 'Ranged';
+  else if (SLOTS.includes(s0)) slot = s0;
+  const by = (html.match(/Dropped by: ([^<]+)/) || [])[1] || '';
+  let raid = '', boss = '';
+  if (by) for (const [k, r] of Object.entries(RAIDS)) for (const b of r.bosses) if (by.startsWith(b) || b.startsWith(by)) { raid = k; boss = b; }
+  const cl = (txt.match(/Classes: ((?:[A-Z][a-z]+, )*[A-Z][a-z]+)/) || [])[1] || '';
+  return { name: j.name, q: +j.quality || 1, icon: j.icon || '', slot, kind, ilvl: +(txt.match(/Item Level (\d+)/) || [])[1] || 0, raid, boss, classes: Object.keys(CLASSES).filter(c => cl.includes(c)) };
+}
+ACT.addItem = () => openDlg({ kind: 'addItem', form: true });
+ACT.saveItem = async () => {
+  const v = $('ni-id').value.trim(), id = +((v.match(/item[=/:](\d+)/) || v.match(/^(\d+)$/) || [])[1] || 0), where = $('ni-boss').value;
+  if (!id) return toast('Paste a Wowhead item link or ID');
+  if (getItem(id)) { UI.q = getItem(id).name; UI.dlg = null; render(); return toast('That item is already in the table'); }
+  let it; try { it = await lookupItem(id); } catch (e) { return toast(e.message); }
+  if (where) { const i = where.indexOf(':'); it.raid = where.slice(0, i); it.boss = where.slice(i + 1); }
+  if (!it.raid) return toast('Wowhead does not say who drops it. Choose the boss and press Add again.');
+  UI.dlg = null; UI.q = it.name; UI.slot = UI.kind = '';
+  write({ ['items/' + id]: it }); toast(`${it.name} added`, { ['items/' + id]: null });
+};
+ACT.delItem = d => { const it = L.items[d.id]; UI.dlg = null; write({ ['items/' + d.id]: null }); toast(`${it.name} removed from the table`, { ['items/' + d.id]: it }); };
+
+// ----- Import fra addon -----
+function matchPlayer(raw, cls) {
+  const list = Object.values(players().map), bare = norm(bareName(raw));
+  const al = canon(L.alias[fbKey(bare)]); if (al && getP(al)) return { p: al, how: 'ok' };
+  for (const k of [norm(raw), bare]) { const x = list.find(p => norm(p.name) === k); if (x) return { p: x.id, how: 'ok' }; }
+  // Rosteret bruger korte navne (Abe = Abe Mad): begynder ens og ikke en anden klasse
+  const c = list.filter(p => { const n = norm(p.name); return n.length >= 3 && bare.length >= 3 && (bare.startsWith(n) || n.startsWith(bare)) && (!cls || !p.cls || norm(p.cls) === norm(cls)); });
+  return c.length === 1 ? { p: c[0].id, how: 'guess' } : { p: '', how: 'new' };
+}
+const extId = ext => 'x_' + fbKey(ext);
+// Marker det der allerede er gemt: samme id fra addon'et, eller samme spiller + item + dato (fx tastet ind i hånden)
+function matchImport() {
+  const old = awards(), used = new Set(), ids = new Set(UI.imp.rows.filter(r => r.ext).map(r => extId(r.ext)));
+  for (const r of UI.imp.rows) {
+    const x = r.ext && L.awards[extId(r.ext)] ? { id: extId(r.ext) } : old.find(a => !used.has(a.id) && !ids.has(a.id) && a.item === r.item && a.date === r.date && a.p === (r.p || ''));
+    if (x) used.add(x.id);
+    const was = r.dup; r.dup = !!x;
+    if (r.dup !== was) r.on = !r.dup && !!r.date;
+  }
+}
+ACT.impRead = async () => {
+  const text = $('imp-text').value; UI.impText = text;
+  let res; try { res = LootImport.parse(text); } catch (e) { return toast(e.message); }
+  if (!res.rows.length) return toast(text.trim() ? 'No loot found in that text. Copy the whole export, also the first line.' : 'Paste the export text first');
+  const seen = new Set();
+  res.rows = res.rows.filter(r => !r.ext || (!seen.has(r.ext) && seen.add(r.ext)));
+  for (const r of res.rows) { r.item = ITEM_ALIAS[r.item] || r.item; Object.assign(r, r.raw ? matchPlayer(r.raw, r.cls) : { p: '', how: 'ok' }); }
+  res.items = {}; UI.imp = res; matchImport(); render();
+  // Ukendte items: hent navn og slot, så de også tæller rigtigt. De gemmes først sammen med importen.
+  const miss = [...new Set(res.rows.map(r => r.item))].filter(id => !getItem(id)).slice(0, 40);
+  for (const id of miss) {
+    try {
+      const it = res.items[id] = await lookupItem(id);
+      res.rows.filter(r => r.item === id).forEach(r => { r.name = it.name; r.boss = it.boss || r.boss; });
+    } catch (e) { /* navnet fra addon'et bruges */ }
+    if (UI.imp !== res) return;
+  }
+  if (miss.length) render();
+};
+ACT.impCancel = () => { UI.imp = null; render(); };
+ACT.impSave = () => {
+  const imp = UI.imp, rows = imp.rows.filter(r => r.on);
+  if (!rows.length) return;
+  if (rows.some(r => !r.date)) return toast('Some rows have no date');
+  const ch = {}, undo = {}, made = {}; let at = Date.now();
+  const put = (k, v) => { ch[k] = v; undo[k] = null; };
+  for (const r of rows) {
+    const bare = norm(bareName(r.raw)); let pid = r.p;
+    if (!pid && r.raw) {
+      pid = made[bare];
+      if (!pid) {
+        pid = made[bare] = 'm_' + uid();
+        const np = { name: bareName(r.raw), cls: Object.keys(CLASSES).find(x => norm(x) === norm(r.cls)) || '', spec: '', team: '' };
+        put('players/' + pid, np); L.players[pid] = np; PCACHE = null;
+      }
+    } else if (pid && norm(getP(pid).name) !== bare && !L.alias[fbKey(bare)]) put('alias/' + fbKey(bare), pid); // husk navnet til næste gang
+    const x = imp.items[r.item];
+    if (x && x.raid && !getItem(r.item)) { put('items/' + r.item, x); L.items[r.item] = x; }
+    const extra = { date: r.date, at: at++, src: imp.source };
+    if (!getItem(r.item)) { extra.name = r.name || 'Item ' + r.item; extra.boss = r.boss; if (x) extra.slot = x.slot; }
+    if (r.note) extra.note = r.note;
+    put('awards/' + (r.ext ? extId(r.ext) : uid()), makeAward(r.item, pid, pid ? r.type : 'de', extra));
+  }
+  UI.imp = null; UI.impText = ''; UI.date = rows.map(r => r.date).sort().pop(); UI.tab = 'history'; UI.scope = 'team';
+  history.replaceState(null, '', '#history');
+  write(ch); toast(`${plural(rows.length, 'item')} saved for Team ${UI.team}`, undo);
+};
+
+function download(name, text, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+ACT.exportCsv = () => {
+  const q = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const rows = historyList().map(a => { const p = getP(a.p) || { name: a.pn, cls: a.cls }; return [a.date, a.team, p.name, p.cls, a.name, a.item, a.slot, (RAIDS[a.raid] || {}).name, a.boss, a.type.toUpperCase(), a.note].map(q).join(','); });
+  download(`topform-loot-${today()}.csv`, '\uFEFFdate,team,player,class,item,itemID,slot,raid,boss,type,note\n' + rows.join('\n'), 'text/csv');
+};
+ACT.exportJson = () => download(`topform-loot-backup-${today()}.json`, JSON.stringify(L, null, 1), 'application/json');
+ACT.theme = () => {
+  const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'light' ? 'dark' : 'light';
+  try { localStorage.setItem('raidroster.theme', r.dataset.theme); } catch (e) { /* ignorer */ }
+};
+
+const setH = k => v => { UI.h[k] = v; render(); };
+const CHG = {
+  date: v => { if (v) { UI.date = v; render(); } },
+  slot: v => { UI.slot = v; render(); }, kind: v => { UI.kind = v; render(); }, boss: v => { UI.boss = v; render(); },
+  'h.raid': v => { UI.h.boss = ''; setH('raid')(v); }, 'h.boss': setH('boss'), 'h.slot': setH('slot'), 'h.type': setH('type'),
+  impOn: (v, d, el) => { UI.imp.rows[d.i].on = el.checked; render(); },
+  impType: (v, d) => { UI.imp.rows[d.i].type = v; render(); },
+  impDate: (v, d) => { const r = UI.imp.rows[d.i]; r.date = v; r.on = !!v; r.dup = undefined; matchImport(); render(); },
+  // Retter man navnet ét sted, rettes det for alle rækker med samme navn
+  impP: (v, d) => { const raw = UI.imp.rows[d.i].raw; UI.imp.rows.filter(r => r.raw === raw).forEach(r => { r.p = v; r.how = v ? 'ok' : 'new'; }); matchImport(); render(); },
+  person: (v, d, el) => {
+    const s = new Set(nightPeople().ids);
+    if (el.checked) s.add(d.p); else if (gotLootTonight(d.p)) { el.checked = true; return toast('This player got loot this night, so they stay on the list'); } else s.delete(d.p);
+    setPeople([...s]);
+  },
+};
+document.addEventListener('click', e => {
+  if (e.target.id === 'dialog' && !(UI.dlg && UI.dlg.form)) { UI.dlg = null; return renderDialog(); }
+  const b = e.target.closest('[data-act]'); if (!b || !ACT[b.dataset.act]) return;
+  if (b.tagName === 'A') { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); }
+  ACT[b.dataset.act](b.dataset, b);
+});
+document.addEventListener('change', e => { const f = CHG[(e.target.dataset || {}).chg]; if (f) f(e.target.value, e.target.dataset, e.target); });
+document.addEventListener('input', e => {
+  const k = (e.target.dataset || {}).inp, v = e.target.value; if (!k) return;
+  if (k === 'dlg.ev') { UI.dlg.ev = v; return; }
+  if (k === 'dlg.q') { UI.dlg.q = v; const id = e.target.id, c = e.target.selectionStart; renderDialog(); $(id).focus(); $(id).setSelectionRange(c, c); return; }
+  if (k === 'h.q') UI.h.q = v; else UI.q = v;
+  render();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && UI.dlg) closeDlg();
+  if (e.key === 'Enter' && e.target.id === 'np-name') ACT.savePlayer();
+});
+
+// ---------- 9. Login + fælles database ----------
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDEUumla0Beh1GCDEMss6RyS3DV4dCwrl0',
+  authDomain: 'pejsen-63f0d.firebaseapp.com',
+  databaseURL: 'https://pejsen-63f0d-default-rtdb.europe-west1.firebasedatabase.app',
+  projectId: 'pejsen-63f0d',
+  storageBucket: 'pejsen-63f0d.firebasestorage.app',
+  messagingSenderId: '146990349414',
+  appId: '1:146990349414:web:b60a23be77aa8d807fc1a7',
+};
+const CLOUD = { user: null, ready: false, rules: false, connected: false, error: '' };
+function setStatus() {
+  const el = $('sync-status'); let t = 'Saved in this browser', c = 'off';
+  if (!OFFLINE && CLOUD.user) {
+    c = 'warn';
+    if (!CLOUD.ready) t = CLOUD.rules ? 'Only in this browser' : 'Connecting…';
+    else if (!CLOUD.connected) t = 'Offline · saved when back online';
+    else { t = Object.keys(PENDING).length ? 'Saving…' : 'Shared · live'; c = ''; }
+  }
+  el.textContent = t; el.className = 'status-dot ' + c; el.title = CLOUD.user ? `Signed in as ${CLOUD.user.email}` : '';
+  $('signout').hidden = !CLOUD.user;
+}
+function renderGate() {
+  const g = $('gate');
+  if (OFFLINE || (CLOUD.user && !CLOUD.error)) { g.hidden = true; g.innerHTML = ''; return; }
+  g.hidden = false;
+  g.innerHTML = `<div class="dialog gate-box"><div class="logo" style="font-size:28px">⚔</div><h2>Topform Loot</h2>${CLOUD.error
+    ? `<p class="error">${esc(CLOUD.error)}</p><div class="actions" style="justify-content:center"><button class="btn" data-act="signOut">Sign out and try another account</button></div>`
+    : '<p class="muted">For Topform officers. Sign in with the same Google account you use for the Raid Roster.</p><div class="actions" style="justify-content:center"><button class="btn primary" data-act="signIn">Sign in with Google</button></div>'}</div>`;
+}
+ACT.signIn = async () => {
+  try { await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider()); }
+  catch (e) { if (!/popup-closed|cancelled/.test(e.code || '')) toast('Sign-in failed: ' + e.message); }
+};
+ACT.signOut = () => firebase.auth().signOut();
+function startCloud() {
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const db = firebase.database(); let first = true;
+  // Tegn ikke siden om, mens man skriver i importfeltet
+  const remoteRender = () => { if (!document.activeElement || document.activeElement.id !== 'imp-text') render(); };
+  db.ref('.info/connected').on('value', s => { CLOUD.connected = !!s.val(); setStatus(); });
+  firebase.auth().onAuthStateChanged(user => {
+    db.ref('roster').off(); db.ref('loot').off();
+    Object.assign(CLOUD, { user, ready: false, rules: false, error: '' });
+    renderGate(); setStatus();
+    if (!user) return;
+    db.ref('roster').on('value', s => {
+      const v = s.val();
+      if (v && v.json) { try { setRoster(JSON.parse(v.json)); } catch (e) { /* behold den gamle */ } }
+      if (first) { first = false; UI.date = defaultDate(); }
+      remoteRender();
+    }, err => {
+      CLOUD.error = /permission/i.test(err.message) ? `${user.email} does not have access. Ask a Topform officer to add your Google account under Raid Roster → Settings → Access.` : 'Could not connect: ' + err.message;
+      renderGate();
+    });
+    db.ref('loot').on('value', s => {
+      const fresh = !CLOUD.ready; CLOUD.ready = true; CLOUD.rules = false;
+      L = { ...emptyL(), ...(s.val() || {}) }; PCACHE = null;
+      for (const [p, v] of Object.entries(PENDING)) setPath(L, p, v); // egne ændringer, der ikke er nået frem endnu
+      saveLocal(); if (fresh) flush(); setStatus(); remoteRender();
+    }, err => {
+      CLOUD.ready = false; CLOUD.rules = /permission/i.test(err.message);
+      if (!CLOUD.rules) toast('Could not read the shared loot: ' + err.message);
+      setStatus(); render();
+    });
+  });
+}
+
+try { document.documentElement.dataset.theme = localStorage.getItem('raidroster.theme') || 'dark'; } catch (e) { /* ignorer */ }
+readLocal();
+UI.date = defaultDate();
+render(); setStatus(); renderGate();
+if (!OFFLINE) startCloud();

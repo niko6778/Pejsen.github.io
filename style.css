@@ -85,6 +85,8 @@ a { color: var(--accent); }
 }
 .tabs button:hover { color: var(--text); }
 .tabs button.active { background: var(--slot); color: var(--text); }
+.tab-link { padding: 5px 11px; border-radius: 6px; color: var(--muted); font-weight: 600; font-size: 12.5px; text-decoration: none; white-space: nowrap; }
+.tab-link:hover { color: var(--text); }
 .top-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
 .status-dot { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .status-dot::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: 1px; }
@@ -150,10 +152,10 @@ textarea { width: 100%; min-height: 140px; font-family: ui-monospace, Consolas, 
 
 /* ---------- Uge-visning ---------- */
 .week-select { font-weight: 700; font-size: 14px; min-width: 230px; padding: 7px 10px; }
-.week-status { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-
 .old-raids .label { font-size: 10px; }
 .old-select { font-size: 12px; padding: 4px 8px; min-width: 0; max-width: 190px; opacity: .85; }
+.week-status { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+
 .pill.todo { background: none; border: 1px solid var(--line-2); color: var(--muted); }
 button.pill { border: 1px solid transparent; cursor: pointer; font-family: inherit; }
 button.pill.todo { border-color: var(--line-2); }
@@ -382,6 +384,7 @@ select.cls-select option { background: var(--card); color: var(--text); font-wei
   .avail-table { display: block; overflow-x: auto; }
   .tree-split { flex-wrap: wrap; }
 }
+
 /* ---------- To-do ---------- */
 .todo-add { gap: 8px; }
 .todo-item { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }

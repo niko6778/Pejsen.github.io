@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Loot · Topform</title>
+  <!-- Samme farver og knapper som raid-roster; loot.css har kun det ekstra. Tæl ?v= op ved hver opdatering. -->
+  <link rel="stylesheet" href="../style.css?v=48">
+  <link rel="stylesheet" href="loot.css?v=1">
+  <!-- Wowhead viser item-tooltip, når man holder musen over et item -->
+  <script>const whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };</script>
+  <script src="https://wow.zamimg.com/js/tooltips.js" async></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="logo">⚔</span><span>Loot</span><span class="sub">Topform</span></div>
+      <nav class="tabs" id="tabs">
+        <button data-act="tab" data-tab="raid">Raid night</button>
+        <button data-act="tab" data-tab="players">Players</button>
+        <button data-act="tab" data-tab="history">History</button>
+        <button data-act="tab" data-tab="table">Loot table</button>
+        <button data-act="tab" data-tab="import">Import</button>
+        <a class="tab-link" href="../">Raid Roster ↗</a>
+      </nav>
+      <div class="top-right">
+        <span class="status-dot off" id="sync-status">Saved in this browser</span>
+        <button class="btn small ghost" id="signout" data-act="signOut" hidden>Sign out</button>
+        <button class="icon-btn" data-act="theme" title="Switch light/dark theme">☀</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="view"></main>
+
+  <div id="gate" class="overlay gate" hidden></div>
+  <div id="dialog" class="overlay" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="loot-data.js?v=1"></script>
+  <script src="import.js?v=1"></script>
+  <script src="loot.js?v=1"></script>
+</body>
+</html>
