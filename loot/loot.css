@@ -186,3 +186,10 @@ body::after {
   .tg + .tg { border-left: 0; padding-left: 0; }
   .dist { flex-wrap: wrap; } .dist .it-t { flex: 1 1 200px; } .dist-a { flex: 1 1 100%; justify-content: flex-start; }
 }
+
+/* Onyxia: hvilket hold står for tur */
+.pill.turn { background: var(--info-bg); color: var(--info); font-weight: 800; }
+a.item .pill.turn { display: inline-block; margin-top: 3px; }
+.fair { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+.fair .small { display: inline; white-space: normal; }
+.tag.roll { color: var(--info); background: var(--info-bg); }

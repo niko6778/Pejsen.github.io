@@ -42,7 +42,8 @@ const RAIDS = {
   ony: { name: "Onyxia's Lair", size: 40, bosses: ['Onyxia'] },
 };
 const NON_BOSS = ['Shared', 'Raid Trash', 'Unknown boss']; // altid med, når der kun vises nakkede bosser
-const TYPES = { ms: 'Main spec', os: 'Off-spec', de: 'Disenchant / bank' };
+const TYPES = { ms: 'Main spec', os: 'Off-spec', roll: 'Rolled in game', de: 'Disenchant / bank' };
+const BAG = 17966; // Onyxia Hide Backpack: rulles i spillet, én pr. spiller pr. runde
 const ITEM_ALIAS = { 18422: 18423 }; // Garguls TMB-eksport skriver 18422 for Head of Onyxia
 
 // ---------- 2. Hjælpere ----------
@@ -182,7 +183,7 @@ const awardTeam = a => (/^(40$|\d+:)/.test(a.team || '') ? a.team : teamForRaid(
 let PCACHE = null;
 function players() {
   if (PCACHE) return PCACHE;
-  ACACHE = null;
+  ACACHE = FCACHE = null;
   // Spillere vises med deres Discord-navn. ig = navnet i spillet, names = alle navne de kan findes på
   // ("Enslayed / Healluminati" findes på begge dele).
   const who = p => {
@@ -283,6 +284,42 @@ function teamDates(team) {
 const raidDates = () => [...new Set([today(), UI.date, ...teamDates(UI.team)])].sort().reverse();
 const defaultDate = () => teamDates(UI.team).pop() || today(); // i dag hvis holdet raider, ellers dets sidste raid
 
+// ----- Onyxia: fair deling mellem 20-mands holdene -----
+// Hver epic har sin egen tæller pr. hold. De tre tier-hjelme har én fælles. Kun main spec tæller.
+const fairKey = it => (it && it.raid === 'ony' && +it.q >= 4 && it.id !== BAG ? (it.kind === 'Tier token' ? 'helm' : String(it.id)) : '');
+let FCACHE = null; // nulstilles sammen med awards
+// { key: { A: { n: antal, last: nr. i rækken }, B: … } }
+function fairCount() {
+  const list = awards(); // først, så en gammel FCACHE nulstilles
+  if (FCACHE) return FCACHE;
+  const out = {};
+  [...list].reverse().forEach((a, i) => {
+    const k = a.team === '40' && a.type === 'ms' && a.p && fairKey(getItem(a.item)), side = k && (a.side || (getP(a.p) || {}).team);
+    if (side) addTurn(out, k, side, i);
+  });
+  return (FCACHE = out);
+}
+function addTurn(out, k, side, i) { const x = (out[k] = out[k] || {}), s = (x[side] = x[side] || { n: 0, last: -1 }); s.n++; s.last = i; }
+// Næste hold: det der har fået færrest, og står de lige, det hold der ikke fik den sidst. '' = ingen har fået den endnu
+function nextTeam(count, k) {
+  const x = count[k]; if (!k || !x) return '';
+  return teamNames('20').map(t => ({ t, n: 0, last: -1, ...x[t] })).sort((a, b) => a.n - b.n || a.last - b.last)[0].t;
+}
+// Turen for hvert drop i aften. Dropper der to hjelme, går de til hvert sit hold
+function dropTurns() {
+  const count = clone(fairCount()), out = {}; let i = 1e6;
+  for (const x of drops()) {
+    const k = fairKey(getItem(x.item)); if (!k || x.given) continue;
+    out[x.id] = nextTeam(count, k);
+    if (out[x.id]) addTurn(count, k, out[x.id], i++);
+  }
+  return out;
+}
+const fairText = it => { const x = fairCount()[fairKey(it)] || {}; return teamNames('20').map(t => `${t}: ${(x[t] || { n: 0 }).n}`).join(' · ') + (it.kind === 'Tier token' ? ' (all tier helmets)' : ''); };
+const turnTag = (it, turn = nextTeam(fairCount(), fairKey(it))) => (turn ? `<span class="pill turn" title="Main-spec items so far – ${esc(fairText(it))}">Next: ${esc(turn)}</span>` : '');
+// Hvem har fået en taske i denne runde
+const bagGot = () => new Set(awards().filter(a => a.item === BAG && a.p && a.type !== 'de' && (a.at || 0) > (L.settings.bagReset || 0)).map(a => a.p));
+
 // ---------- 5. Forslag ----------
 const WANT = { Tank: ['tank'], Healer: ['heal', 'caster'], Melee: ['phys'], Ranged: ['caster'] };
 const NO_STATS = { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
@@ -291,6 +328,7 @@ function playerStats() {
   for (const a of awards()) {
     if (!a.p || a.type === 'de') continue;
     const x = s[a.p] = s[a.p] || { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
+    if (a.type === 'roll') { x.items[a.item] = (x.items[a.item] || 0) + 1; x.list.push(a); continue; } // tæller ikke som main spec
     const os = a.type === 'os', b = os ? x.osSlots : x.slots;
     x[os ? 'os' : 'ms']++;
     b[a.slot] = (b[a.slot] || 0) + 1;
@@ -315,12 +353,13 @@ function fitOf(it, p) {
   return lvl;
 }
 const bisGroup = b => (!wants(b) ? 2 : b.worn ? 0 : 1); // BiS, så top 5, så resten
-function suggestions(it, pids) {
+// turn = det 20-mands hold, der står for tur (Onyxia). Dem fra holdet, som itemet passer til, kommer først.
+function suggestions(it, pids, turn) {
   const st = playerStats();
   return pids.map(getP).filter(Boolean)
     // Står itemet på spillerens top 5, passer det, også selvom det fx er leather til en warrior
     .map(p => { const s = st[p.id] || NO_STATS, bis = bisFor(it.id, p); return { p, s, bis, fit: wants(bis) ? 0 : fitOf(it, p), has: !!s.items[it.id] }; })
-    .sort((a, b) => a.fit - b.fit || a.has - b.has || bisGroup(a.bis) - bisGroup(b.bis) || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
+    .sort((a, b) => a.fit - b.fit || a.has - b.has || (turn ? (a.p.team !== turn) - (b.p.team !== turn) : 0) || bisGroup(a.bis) - bisGroup(b.bis) || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
 }
 
 // ----- BiS (bis-data.js, fra wowtbc.gg) -----
@@ -409,7 +448,7 @@ function bisLine(list) {
   return `<span class="small bis-line">${list.slice(0, 4).map(x => `<span>${bisTag(x.b)} <span class="pl" style="${clsVar(x.p.cls)}">${esc(x.p.name)}</span></span>`).join('')}${list.length > 4 ? `<span class="muted">+${list.length - 4}</span>` : ''}</span>`;
 }
 // Ét item i listen. sub = ekstra linje (hvem har fået det), n = antal gange givet (eller droppet), bis = hvem der vil have det
-const itemCard = (it, act, sub, n, on, bis = '', verb = 'Given') => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${sub ? `<span class="small">${esc(sub)}</span>` : ''}${bis}</span>${n ? `<span class="cnt" title="${verb} ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
+const itemCard = (it, act, sub, n, on, bis = '', verb = 'Given') => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${turnTag(it)}${sub ? `<span class="small">${esc(sub)}</span>` : ''}${bis}</span>${n ? `<span class="cnt" title="${verb} ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
 const winner = a => (a.p ? (getP(a.p) || { name: a.pn }).name : 'Disenchanted');
 
 // Raid night: klik det der dropper, og del det ud bagefter. Her vises kun BiS, ikke hvem der har fået hvad.
@@ -432,7 +471,7 @@ function viewRaid() {
     <div class="cols"><div class="card">${itemFilters()}${items.length ? itemGroups(items, card) : `<div class="empty">${UI.q ? 'No item matches your search.' : UI.killedOnly && !killed.size ? 'No bosses are marked as killed yet. Tick ✓ on a boss above.' : 'No items match the filters.'}<br><br><button class="btn" data-act="addItem">＋ Add an item by Wowhead ID</button></div>`}</div>
     <div>
       <div class="card side-top"><div class="row"><h3>Dropped loot</h3><span class="spacer"></span>${ds.length ? `<span class="pill ${left ? 'warn' : 'ok'}">${ds.length - left}/${ds.length} handed out</span>` : ''}</div>
-        <div class="drop-list">${[...new Set(ds.map(x => x.item))].map(dropRow).join('') || '<p class="muted" style="margin:8px 0 0">Click the items that drop. Click twice if two drop.</p>'}</div>
+        <div class="drop-list">${[...new Set(ds.map(x => x.item))].map(dropRow).join('') || '<p class="muted" style="margin:8px 0 0">Click the items that drop. Click twice if two drop, and right-click to take one away.</p>'}</div>
         ${distBtn}</div>
       <div class="card"><div class="row"><h3>In the raid</h3><span class="muted">${people.ids.length}</span><span class="spacer"></span><button class="btn small" data-act="addPlayer">＋ Add player</button></div>
         <p class="small muted" style="margin:6px 0 0">${people.from ? `From ${esc(people.from)}.` : 'No roster or signups found for this date.'} <button class="link" data-act="pickPeople">Choose who is in</button> · <button class="link" data-act="refreshSignups">${UI.busy ? 'Fetching…' : 'Fetch signups'}</button></p>
@@ -478,7 +517,7 @@ function viewHistory() {
       <select data-chg="h.raid" aria-label="Raid"><option value="">All raids</option>${Object.entries(RAIDS).map(([k, r]) => opt(k, r.name, h.raid)).join('')}</select>
       ${h.raid ? `<select data-chg="h.boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[h.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, h.boss)).join('')}</select>` : ''}
       <select data-chg="h.slot" aria-label="Slot"><option value="">All slots</option>${SLOTS.map(s => opt(s, s, h.slot)).join('')}</select>
-      <select data-chg="h.type" aria-label="Type"><option value="">MS, OS and DE</option>${Object.entries(TYPES).map(([k, v]) => opt(k, v, h.type)).join('')}</select></div>
+      <select data-chg="h.type" aria-label="Type"><option value="">All types</option>${Object.entries(TYPES).map(([k, v]) => opt(k, v, h.type)).join('')}</select></div>
     <div class="pills" style="margin-bottom:12px"><span class="pill info">${plural(list.length, 'item')}</span>${SLOTS.filter(s => bySlot[s]).map(s => `<span class="pill">${s} <b>${bySlot[s]}</b></span>`).join('')}</div>
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Team</th><th>Player</th><th>Item</th><th>Slot</th><th>Boss</th><th>Type</th><th>Note</th><th></th></tr></thead><tbody>${list.slice(0, UI.more).map(a => `<tr><td class="nowrap">${fmtDay(a.date)}</td><td class="nowrap">${esc(teamLabel(a.team))}</td><td>${a.p ? pName(a.p, a) : '<span class="muted">–</span>'}</td><td>${itemLink(a)}</td><td>${esc(a.slot)}</td><td>${esc(a.boss)}</td><td>${typeTag(a.type)}</td><td class="small muted">${esc(a.note)}</td><td class="nowrap">${awardBtns(a)}</td></tr>`).join('') || '<tr><td colspan="9" class="empty">No loot matches.</td></tr>'}</tbody></table></div>
     ${list.length > UI.more ? `<button class="btn wide" data-act="more">Show more (${list.length - UI.more} left)</button>` : ''}</div>`;
@@ -588,14 +627,14 @@ const givePeople = all => { const ids = nightPeople().ids; return all || !ids.le
 const DIALOGS = {
   // Overblik: alt der er droppet, med de bedste bud på hvert item
   dist() {
-    const ds = drops(), ids = givePeople(), left = ds.filter(x => !x.given).length;
+    const ds = drops(), ids = givePeople(), turns = dropTurns(), bags = bagGot(), left = ds.filter(x => !x.given).length;
     const night = awards().filter(a => a.date === UI.date && a.team === UI.team), own = new Set(ds.map(x => 'd_' + x.id)), other = night.filter(a => !own.has(a.id));
     const row = x => {
       const it = getItem(x.item) || { id: x.item, name: 'Item ' + x.item, q: 4, classes: [], fit: [], slot: 'Other' };
-      const a = x.given && { ...L.awards['d_' + x.id], id: 'd_' + x.id }, top = a ? [] : suggestions(it, ids).filter(s => s.fit < 2 && !s.has).slice(0, 3);
-      return `<div class="dist ${a ? 'done' : ''}">${img(it.icon)}<span class="it-t">${itemLink({ item: it.id }, false)}<span class="small muted">${esc([typeLine(it), it.boss].filter(Boolean).join(' · '))}</span></span><span class="dist-a">${a
+      const a = x.given && { ...L.awards['d_' + x.id], id: 'd_' + x.id }, isBag = it.id === BAG, turn = turns[x.id], top = a || isBag ? [] : suggestions(it, ids, turn).filter(s => s.fit < 2 && !s.has).slice(0, 3);
+      return `<div class="dist ${a ? 'done' : ''}">${img(it.icon)}<span class="it-t">${itemLink({ item: it.id }, false)}<span class="small muted">${esc([typeLine(it), it.boss].filter(Boolean).join(' · '))}</span>${!a && fairKey(it) ? `<span class="fair">${turn ? turnTag(it, turn) : '<span class="pill">Either team</span>'}<span class="small muted">${esc(fairText(it))}</span></span>` : ''}</span><span class="dist-a">${a
         ? `→ ${a.p ? pName(a.p, a) : '<span class="muted">Disenchanted / bank</span>'} ${typeTag(a.type)}${awardBtns(a)}`
-        : `${top.map((s, i) => `<button class="btn small sug" data-act="quickGive" data-drop="${esc(x.id)}" data-id="${it.id}" data-p="${esc(s.p.id)}" title="Give to ${esc(s.p.name)} as main spec">${!i && s.fit === 0 ? '★ ' : ''}<span class="pl" style="${clsVar(s.p.cls)}">${esc(s.p.name)}</span> ${s.bis ? bisTag(s.bis) : ''} <span class="muted">${s.s.ms} MS</span></button>`).join('')}<button class="btn small primary" data-act="openItem" data-id="${it.id}" data-drop="${esc(x.id)}">Choose…</button>`}</span></div>`;
+        : `${isBag ? `<span class="small muted">Roll in game · ${ids.filter(p => !bags.has(p)).length} of ${ids.length} can roll</span>` : ''}${top.map((s, i) => `<button class="btn small sug" data-act="quickGive" data-drop="${esc(x.id)}" data-id="${it.id}" data-p="${esc(s.p.id)}" title="Give to ${esc(s.p.name)} as main spec">${!i && s.fit === 0 ? '★ ' : ''}<span class="pl" style="${clsVar(s.p.cls)}">${esc(s.p.name)}</span>${UI.team === '40' && s.p.team ? ` <span class="tag">${esc(s.p.team)}</span>` : ''} ${s.bis ? bisTag(s.bis) : ''} <span class="muted">${s.s.ms} MS</span></button>`).join('')}<button class="btn small primary" data-act="openItem" data-id="${it.id}" data-drop="${esc(x.id)}">${isBag ? 'Pick the winner…' : 'Choose…'}</button>`}</span></div>`;
     };
     return `<div class="row"><h3 style="margin:0">Distribute loot</h3><span class="muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span><span class="spacer"></span>${ds.length ? `<span class="pill ${left ? 'warn' : 'ok'}">${left ? left + ' left to give' : 'All handed out'}</span>` : ''}${closeBtn}</div>
       <p class="small muted" style="margin:6px 0 0">Click a name to give the item as main spec, or Choose… for everyone in the raid, off-spec and disenchant. MS = main-spec items so far.</p>
@@ -604,16 +643,28 @@ const DIALOGS = {
   },
   // Giv et item: foreslåede spillere øverst
   give(m) {
-    const it = getItem(m.id), everyone = m.all || !nightPeople().ids.length, q = norm(m.q);
-    const list = suggestions(it, givePeople(m.all)).filter(x => !q || hits(x.p, q));
+    if (m.id === BAG) return this.bag(m);
+    const it = getItem(m.id), everyone = m.all || !nightPeople().ids.length, q = norm(m.q), ony = UI.team === '40', turn = m.drop ? dropTurns()[m.drop] : ony ? nextTeam(fairCount(), fairKey(it)) : '';
+    const list = suggestions(it, givePeople(m.all), turn).filter(x => !q || hits(x.p, q));
     const usable = list.filter(x => x.fit < 2), shown = m.unfit || q ? list : usable;
-    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${igName(x.p) ? esc(x.p.ig) + ' · ' : ''}${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
-    return itemHead(it) + bisSpecs(it) + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span></div>
+    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)}${ony && x.p.team ? ` <span class="tag">${esc(x.p.team)}</span>` : ''} <span class="small muted">${igName(x.p) ? esc(x.p.ig) + ' · ' : ''}${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
+    return itemHead(it) + bisSpecs(it) + (ony && fairKey(it) ? `<p class="fair" style="margin:12px 0 0">${turn ? turnTag(it, turn) : '<span class="pill">Either team</span>'}<span class="small muted">Main-spec so far – ${esc(fairText(it))}. Off-spec and disenchant do not count.</span></p>` : '') + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).filter(([k]) => k !== 'roll').map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span></div>
       ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
       <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button></div>
-      <p class="small muted" style="margin:10px 0 0">Suggested order: right armor and stats → does not have it → BiS, then top 5 → fewest main-spec items → fewest in this slot → longest since last item.</p>
+      <p class="small muted" style="margin:10px 0 0">Suggested order: right armor and stats → does not have it${turn ? ` → on team ${esc(turn)}` : ''} → BiS, then top 5 → fewest main-spec items → fewest in this slot → longest since last item.</p>
       <div class="give-list">${shown.map(row).join('') || '<div class="empty">No one found.</div>'}
       ${shown.length < list.length ? `<button class="link" data-act="giveUnfit" style="padding:10px 4px">Show ${list.length - usable.length} who cannot use it</button>` : ''}</div>`}`;
+  },
+  // Onyxia-tasken: rulles i spillet. Man kan kun få én, før der startes en ny runde
+  bag(m) {
+    const it = getItem(m.id), got = bagGot(), q = norm(m.q), everyone = m.all || !nightPeople().ids.length, ids = givePeople(m.all), can = ids.filter(p => !got.has(p)).length;
+    const list = ids.map(getP).filter(p => p && (!q || hits(p, q))).sort((a, b) => got.has(a.id) - got.has(b.id) || a.name.localeCompare(b.name));
+    return itemHead(it) + `<div class="row" style="margin-top:14px"><div class="seg">${['roll', 'de'].map(k => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${TYPES[k]}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">${can} of ${ids.length} can roll</span></div>
+      ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
+      <p class="small muted" style="margin:10px 0 0">Roll in game and click the winner. A player can only get one bag until a new round starts${L.settings.bagReset ? ` (this round started ${fmtDay(isoDate(new Date(L.settings.bagReset)))})` : ''}. Bags do not count as main-spec loot.</p>
+      ${ids.length && !can ? '<p style="margin:10px 0 0"><b>Everyone here has a bag. Start a new round.</b></p>' : ''}
+      <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button><button class="btn ${can ? '' : 'primary'}" data-act="bagReset" ${got.size ? '' : 'disabled'}>Start a new round</button></div>
+      <div class="give-list">${list.map(p => `<div class="give"><span>${pName(p.id)}${p.team ? ` <span class="tag">${esc(p.team)}</span>` : ''}</span><span class="pills">${got.has(p.id) ? '<span class="pill bad">has one this round</span>' : ''}</span>${got.has(p.id) ? '<span></span>' : `<button class="btn small primary" data-act="give" data-p="${esc(p.id)}">Won it</button>`}</div>`).join('') || '<div class="empty">No one found.</div>'}</div>`}`;
   },
   info(m) {
     const it = getItem(m.id), l = awards().filter(a => a.item === it.id);
@@ -670,10 +721,11 @@ ACT.drop = d => {
 };
 ACT.undrop = d => {
   const x = drops().filter(y => y.item === +d.id && !y.given).pop();
-  if (!x) return toast('Already handed out. Change it under Distribute loot.');
+  if (!x) return drops().some(y => y.item === +d.id) ? toast('Already handed out. Change it under Distribute loot.') : undefined;
   write({ [`nights/${nightKey()}/drops/${x.id}`]: null });
 };
 ACT.distribute = () => openDlg({ kind: 'dist' });
+ACT.bagReset = () => { const was = L.settings.bagReset || null; write({ 'settings/bagReset': Date.now() }); toast('New bag round: everyone can roll again', { 'settings/bagReset': was }); };
 ACT.raid = d => { UI.raid = d.r; UI.boss = ''; UI.q = ''; go(); };
 ACT.boss = d => { UI.boss = UI.boss === d.b ? '' : d.b; UI.q = ''; go(); };
 ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
@@ -682,7 +734,7 @@ ACT.sort = d => { UI.sort = d.k; render(); };
 ACT.more = () => { UI.more += 200; render(); };
 ACT.close = closeDlg;
 ACT.undo = () => { const u = UNDO; $('toast').hidden = true; UNDO = null; if (u) write(u); };
-ACT.openItem = d => openDlg({ kind: 'give', id: +d.id, drop: d.drop || '', type: 'ms', q: '', back: UI.dlg });
+ACT.openItem = d => openDlg({ kind: 'give', id: +d.id, drop: d.drop || '', type: +d.id === BAG ? 'roll' : 'ms', q: '', back: UI.dlg });
 ACT.itemInfo = d => openDlg({ kind: 'info', id: +d.id });
 ACT.openPlayer = d => { if (getP(d.p)) openDlg({ kind: 'player', id: d.p, back: UI.dlg }); };
 ACT.playerTab = d => { UI.dlg.bis = !!d.v; renderDialog(); };
@@ -694,12 +746,13 @@ function makeAward(itemId, pid, type, extra = {}) {
   const it = getItem(itemId), p = getP(pid);
   return {
     team: UI.team, date: UI.date, item: it ? it.id : +itemId, name: it ? it.name : '', slot: it ? it.slot : 'Other', raid: it ? it.raid || '' : '', boss: it ? it.boss || '' : '',
-    p: pid || '', pn: p ? p.name : '', cls: p ? p.cls : '', type, at: Date.now(), by: CLOUD.user ? CLOUD.user.email : '', ...extra,
+    p: pid || '', pn: p ? p.name : '', cls: p ? p.cls : '', side: p ? p.team : '', type, at: Date.now(), by: CLOUD.user ? CLOUD.user.email : '', ...extra,
   };
 }
 function giveItem(itemId, drop, pid, type, back) {
   UI.dlg = back || null;
   if (drop && L.awards['d_' + drop]) { render(); return toast('Someone else has just handed this one out'); }
+  if (itemId === BAG && type === 'roll' && bagGot().has(canon(pid))) { render(); return toast(`${getP(pid).name} already has a bag this round`); }
   const id = 'awards/' + (drop ? 'd_' + drop : uid()), a = makeAward(itemId, pid, type);
   write({ [id]: a });
   toast(`${a.name} → ${a.pn || 'disenchanted / bank'}`, { [id]: null });
@@ -717,7 +770,7 @@ ACT.saveAward = () => {
   if (!a) { closeDlg(); return toast('This item was deleted by someone else'); }
   if (!date) return toast('Pick a date');
   const p = getP(pid), keep = pid && !p; // spilleren findes ikke længere: behold navnet
-  const ch = { ...a, p: pid, pn: p ? p.name : keep ? a.pn : '', cls: p ? p.cls : keep ? a.cls : '', type: pid ? $('ea-type').value : 'de', team: $('ea-team').value, date, note: $('ea-note').value.trim() };
+  const ch = { ...a, p: pid, pn: p ? p.name : keep ? a.pn : '', cls: p ? p.cls : keep ? a.cls : '', side: (pid === canon(a.p) && a.side) || (p ? p.team : ''), type: pid ? $('ea-type').value : 'de', team: $('ea-team').value, date, note: $('ea-note').value.trim() };
   UI.dlg = UI.dlg.back || null;
   write({ ['awards/' + id]: ch });
 };
@@ -875,7 +928,7 @@ ACT.impRead = async () => {
   if (!res.rows.length) return toast(text.trim() ? 'No loot found in that text. Copy the whole export, also the first line.' : 'Paste the export text first');
   const seen = new Set();
   res.rows = res.rows.filter(r => !r.ext || (!seen.has(r.ext) && seen.add(r.ext)));
-  for (const r of res.rows) { r.item = ITEM_ALIAS[r.item] || r.item; Object.assign(r, r.raw ? matchPlayer(r.raw, r.cls) : { p: '', how: 'ok' }); }
+  for (const r of res.rows) { r.item = ITEM_ALIAS[r.item] || r.item; if (r.item === BAG && r.type !== 'de') r.type = 'roll'; Object.assign(r, r.raw ? matchPlayer(r.raw, r.cls) : { p: '', how: 'ok' }); }
   res.items = {}; UI.imp = res; matchImport(); render();
   // Ukendte items: hent navn og slot, så de også tæller rigtigt. De gemmes først sammen med importen.
   const miss = [...new Set(res.rows.map(r => r.item))].filter(id => !getItem(id)).slice(0, 40);
@@ -956,6 +1009,11 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || !ACT[b.dataset.act]) return;
   if (b.tagName === 'A') { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); }
   ACT[b.dataset.act](b.dataset, b);
+});
+// Højreklik på et item fjerner ét drop igen. Et langt tryk på telefonen skal ikke gøre det.
+document.addEventListener('contextmenu', e => {
+  const b = e.target.closest('[data-act="drop"]'); if (!b || e.pointerType === 'touch') return;
+  e.preventDefault(); ACT.undrop(b.dataset);
 });
 document.addEventListener('change', e => { const f = CHG[(e.target.dataset || {}).chg]; if (f) f(e.target.value, e.target.dataset, e.target); });
 document.addEventListener('input', e => {
