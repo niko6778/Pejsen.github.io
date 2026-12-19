@@ -5,40 +5,47 @@
    ============================================================ */
 :root,
 :root[data-theme="dark"] {
-  --bg: #0b0e13;
-  --topbar: #0f1319;
-  --card: #12171e;
-  --card-2: #171d26;
-  --slot: #1a212b;
-  --text: #e6ebf2;
-  --muted: #7f8a99;
-  --line: #222a35;
-  --line-2: #2c3542;
-  --accent: #4cc2ff;
-  --accent-text: #06121c;
+  --bg: #060b15;
+  --topbar: rgba(7, 13, 25, .82);
+  --card: rgba(13, 22, 38, .86);
+  --card-2: rgba(17, 28, 47, .9);
+  --slot: #13213a;
+  --text: #e8eef7;
+  --muted: #8796ad;
+  --line: #1a2840;
+  --line-2: #24375a;
+  --accent: #6fd84a;
+  --accent-text: #06140a;
   --ok: #3fb950;
   --ok-bg: rgba(63, 185, 80, .12);
   --bad: #f85149;
   --bad-bg: rgba(248, 81, 73, .12);
   --warn: #e3a52b;
   --warn-bg: rgba(227, 165, 43, .13);
-  --info: #4cc2ff;
-  --info-bg: rgba(76, 194, 255, .12);
+  --info: #6fd84a;
+  --info-bg: rgba(111, 216, 74, .12);
   --shadow: none;
+  --tf-lime: #8ee85c;
+  --tf-green: #4cbb2f;
+  --wave-2: #0e1d3c;
+  --solid: #0d1626;
+  --dot: rgba(111, 216, 74, .55);
+  --wave-1: #0b1730;
+  --wave-3: #12264d;
   --radius: 10px;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f3f6fa;
-  --topbar: #ffffff;
-  --card: #ffffff;
+  --bg: #eef3f9;
+  --topbar: rgba(255, 255, 255, .85);
+  --card: rgba(255, 255, 255, .92);
   --card-2: #f6f8fb;
   --slot: #f1f4f8;
   --text: #1b2430;
-  --muted: #687386;
+  --muted: #5d687b;
   --line: #e1e6ee;
   --line-2: #d3dae4;
-  --accent: #1f7ed1;
+  --accent: #26851a;
   --accent-text: #ffffff;
   --ok: #1f9d55;
   --ok-bg: rgba(31, 157, 85, .1);
@@ -46,9 +53,16 @@
   --bad-bg: rgba(214, 69, 69, .1);
   --warn: #b07800;
   --warn-bg: rgba(201, 138, 0, .12);
-  --info: #1f7ed1;
-  --info-bg: rgba(31, 126, 209, .1);
+  --info: #26851a;
+  --info-bg: rgba(47, 158, 31, .1);
   --shadow: 0 1px 2px rgba(20, 30, 50, .06), 0 4px 14px rgba(20, 30, 50, .05);
+  --tf-lime: #59c43a;
+  --tf-green: #3aa522;
+  --wave-2: #d3dff0;
+  --solid: #ffffff;
+  --dot: rgba(47, 158, 31, .35);
+  --wave-3: #c6d6ec;
+  --wave-1: #dfe8f4;
   color-scheme: light;
 }
 
@@ -350,7 +364,7 @@ td input[type=text] { width: 100%; min-width: 90px; }
 
 /* Players: klasse-boksen i klassens farve med sort tekst */
 select.cls-select.has-cls { background: var(--cls); color: #0b0e13; border-color: transparent; font-weight: 700; }
-select.cls-select option { background: var(--card); color: var(--text); font-weight: 400; }
+select.cls-select option { background: var(--solid); color: var(--text); font-weight: 400; }
 .cls-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; background: var(--cls); margin-right: 6px; }
 .att-cell { text-align: center; font-weight: 700; }
 .att-raid { color: var(--ok); }
@@ -442,3 +456,31 @@ main#view.wide { max-width: none; }
 .comp-team .comp-bench { margin-top: 10px; border-style: dashed; background: none; }
 @media (max-width: 1100px) { .comp-40 .groups { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 900px) { .comp-cols { grid-template-columns: repeat(2, 1fr); } }
+
+/* ---------- Topform-tema: samme bølger, prikker og grønne accent som Raid Lab og Loot ---------- */
+body { position: relative; min-height: 100vh; isolation: isolate; }
+body::before {
+  content: ''; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+  background: radial-gradient(1200px 600px at 85% -10%, var(--wave-3), transparent 60%), radial-gradient(900px 500px at -10% 110%, var(--wave-2), transparent 60%), var(--bg);
+}
+body::after {
+  content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(circle, var(--dot) 1.6px, transparent 2.2px) 0 0 / 18px 18px;
+  -webkit-mask-image: radial-gradient(520px 420px at 0% 100%, #000 0%, rgba(0,0,0,.55) 35%, transparent 70%), radial-gradient(420px 320px at 100% 0%, rgba(0,0,0,.6) 0%, transparent 65%);
+          mask-image: radial-gradient(520px 420px at 0% 100%, #000 0%, rgba(0,0,0,.55) 35%, transparent 70%), radial-gradient(420px 320px at 100% 0%, rgba(0,0,0,.6) 0%, transparent 65%);
+}
+.waves { position: fixed; left: 0; right: 0; bottom: 0; width: 100%; height: 46vh; z-index: -1; pointer-events: none; }
+.waves path:nth-child(1) { fill: var(--wave-1); }
+.waves path:nth-child(2) { fill: var(--wave-2); }
+.waves path:nth-child(3) { fill: var(--wave-3); opacity: .75; }
+.waves path:nth-child(4) { fill: none; stroke: var(--tf-green); stroke-width: 2; opacity: .55; }
+.topbar { -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 1px 0 rgba(111, 216, 74, .18); }
+.brand { align-items: center; letter-spacing: .2px; }
+.brand img.logo { width: 30px; height: 30px; border-radius: 7px; box-shadow: 0 0 0 1px rgba(111, 216, 74, .35), 0 4px 14px rgba(0, 0, 0, .4); }
+.tabs button.active { background: var(--info-bg); box-shadow: inset 0 -2px 0 var(--accent); }
+.card h3 { position: relative; padding-left: 12px; }
+.card h3::before { content: ''; position: absolute; left: 0; top: .2em; bottom: .2em; width: 4px; border-radius: 2px; background: linear-gradient(var(--tf-lime), var(--tf-green)); }
+.btn:not(.ghost):hover { border-color: var(--accent); }
+/* Vinduer og faste kolonner må ikke være gennemsigtige */
+.dialog, .toast, .note-card { background: var(--solid); }
+.tree-split { background: var(--card); border-radius: 0 8px 8px 0; }
