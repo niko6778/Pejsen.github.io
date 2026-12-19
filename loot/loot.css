@@ -193,3 +193,13 @@ a.item .pill.turn { display: inline-block; margin-top: 3px; }
 .fair { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
 .fair .small { display: inline; white-space: normal; }
 .tag.roll { color: var(--info); background: var(--info-bg); }
+
+/* Grænse for drops pr. boss */
+.boss-h .pill { margin-left: auto; }
+a.item.full:not(.given) { opacity: .45; }
+.stepper button.off { opacity: .4; cursor: not-allowed; }
+.lim-h { margin: 16px 0 6px; font-size: 13px; }
+.lims { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 20px; }
+.lim { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.lim input { width: 64px; text-align: center; }
+.sz { min-width: 52px; align-self: center; }

@@ -42,6 +42,9 @@ const RAIDS = {
   ony: { name: "Onyxia's Lair", size: 40, bosses: ['Onyxia'] },
 };
 const NON_BOSS = ['Shared', 'Raid Trash', 'Unknown boss']; // altid med, når der kun vises nakkede bosser
+// Så mange epics dropper en boss pr. kill: ét pr. 10 spillere, lidt ekstra hos dem med tier tokens. Kan rettes under Settings.
+// Quest items, bøger og shards tæller for sig selv: højst ét af hver. Trash og ukendt boss har ingen grænse.
+const LIMITS = { hyjal: 2, barrow: 1, ony: 6, bosses: { 'Kathris the Haunted': 3, 'Tracker Stillwind': 3, 'The Wild King': 3, 'Ravus and Darlissa': 2, 'Sonya Darkhallow': 2, Umbrinoth: 2 }, bag: 1 };
 const TYPES = { ms: 'Main spec', os: 'Off-spec', roll: 'Rolled in game', de: 'Disenchant / bank' };
 const BAG = 17966; // Onyxia Hide Backpack: rulles i spillet, én pr. spiller pr. runde
 const ITEM_ALIAS = { 18422: 18423 }; // Garguls TMB-eksport skriver 18422 for Head of Onyxia
@@ -274,6 +277,32 @@ function isKilled(boss, date = UI.date, team = UI.team) {
 // Det der er droppet i aften. Tildelingen af et drop hedder altid d_<drop>, så to officers ikke kan dele det samme ud to gange.
 const drops = (date = UI.date, team = UI.team) => Object.entries((L.nights[nightKey(date, team)] || {}).drops || {})
   .map(([id, x]) => ({ id, ...x, given: !!L.awards['d_' + id] })).sort((a, b) => (a.at || 0) - (b.at || 0));
+// ----- Grænse for hvor meget en boss dropper -----
+const limitKey = it => (it.id === BAG ? 'bag' : it.boss);
+const limitOf = (raid, key) => { const v = (L.settings.limits || {})[fbKey(key)]; return +v || (key === 'bag' ? LIMITS.bag : LIMITS.bosses[key] || LIMITS[raid]); };
+const isExtra = it => +it.q < 4 || ['Quest Item', 'Miscellaneous'].includes(it.kind);
+// Alt fra bossen i aften: drops og det der er importeret eller givet uden om listen
+function bossLoot(boss, date = UI.date, team = UI.team) {
+  const ds = drops(date, team), own = new Set(ds.map(x => 'd_' + x.id));
+  return [...ds, ...awards().filter(a => a.date === date && a.team === team && !own.has(a.id))].map(x => getItem(x.item)).filter(it => it && it.boss === boss);
+}
+const bossCount = boss => bossLoot(boss).filter(it => !isExtra(it)).length;
+const hasLimit = (raid, boss) => !!RAIDS[raid] && RAIDS[raid].bosses.includes(boss);
+// Hvorfor kan der ikke droppe én mere? '' = der er plads
+function fullText(it) {
+  if (!hasLimit(it.raid, it.boss)) return '';
+  if (isExtra(it)) {
+    const max = it.id === BAG ? limitOf(it.raid, 'bag') : 1;
+    return bossLoot(it.boss).filter(x => x.id === it.id).length >= max ? `${it.name} only drops ${max === 1 ? 'once' : max + ' times'} per kill` : '';
+  }
+  const max = limitOf(it.raid, it.boss);
+  return bossCount(it.boss) >= max ? `${it.boss} only drops ${plural(max, 'item')} per kill` : '';
+}
+function limitTag(raid, boss) {
+  if (UI.tab !== 'raid' || !hasLimit(raid, boss)) return '';
+  const n = bossCount(boss), max = limitOf(raid, boss);
+  return `<span class="pill ${n > max ? 'bad' : n === max ? 'ok' : ''}" title="Epics marked as dropped, out of what the boss drops per kill">${n}/${max} dropped${n > max ? ' – too many' : ''}</span>`;
+}
 // Holdets raid-datoer: fra rosteret og fra det der allerede er gemt
 function teamDates(team) {
   const s = new Set(rosterRaids(team).filter(r => (r.roster || []).length || rosterDays(r.date).some(d => (d.signups || []).length)).flatMap(r => [r.date, r.cont]));
@@ -323,17 +352,21 @@ const bagGot = () => new Set(awards().filter(a => a.item === BAG && a.p && a.typ
 // ---------- 5. Forslag ----------
 const WANT = { Tank: ['tank'], Healer: ['heal', 'caster'], Melee: ['phys'], Ranged: ['caster'] };
 const NO_STATS = { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
-function playerStats() {
+// Loot tæller hver for sig i 10-, 20- og 40-mands. size = '10', '20', '40' eller '' (alle).
+// items og list er altid fra alle raids: man skal ikke have det samme item to gange.
+const sizeOf = team => String(team || '').split(':')[0];
+function playerStats(size = sizeOf(UI.team)) {
   const s = {};
   for (const a of awards()) {
     if (!a.p || a.type === 'de') continue;
     const x = s[a.p] = s[a.p] || { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] };
     if (a.type === 'roll') { x.items[a.item] = (x.items[a.item] || 0) + 1; x.list.push(a); continue; } // tæller ikke som main spec
+    x.items[a.item] = (x.items[a.item] || 0) + 1;
+    x.list.push(a);
+    if (size && sizeOf(a.team) !== size) continue;
     const os = a.type === 'os', b = os ? x.osSlots : x.slots;
     x[os ? 'os' : 'ms']++;
     b[a.slot] = (b[a.slot] || 0) + 1;
-    x.items[a.item] = (x.items[a.item] || 0) + 1;
-    x.list.push(a);
     if (!os && a.date > x.last) x.last = a.date;
   }
   return s;
@@ -439,7 +472,7 @@ function itemGroups(items, perItem) {
     .map(list => {
       const { raid, boss } = list[0];
       list.sort((x, y) => SLOTS.indexOf(x.slot) - SLOTS.indexOf(y.slot) || x.name.localeCompare(y.name));
-      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span></div><div class="items">${list.map(perItem).join('')}</div>`;
+      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span>${limitTag(raid, boss)}</div><div class="items">${list.map(perItem).join('')}</div>`;
     }).join('');
 }
 // Linjen på et item: spillere der har det som BiS eller top 5
@@ -448,7 +481,7 @@ function bisLine(list) {
   return `<span class="small bis-line">${list.slice(0, 4).map(x => `<span>${bisTag(x.b)} <span class="pl" style="${clsVar(x.p.cls)}">${esc(x.p.name)}</span></span>`).join('')}${list.length > 4 ? `<span class="muted">+${list.length - 4}</span>` : ''}</span>`;
 }
 // Ét item i listen. sub = ekstra linje (hvem har fået det), n = antal gange givet (eller droppet), bis = hvem der vil have det
-const itemCard = (it, act, sub, n, on, bis = '', verb = 'Given') => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${turnTag(it)}${sub ? `<span class="small">${esc(sub)}</span>` : ''}${bis}</span>${n ? `<span class="cnt" title="${verb} ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
+const itemCard = (it, act, sub, n, on, bis = '', verb = 'Given', full = '') => `<a class="item ${on ? 'given' : ''} ${full ? 'full' : ''}" ${full ? `title="${esc(full)}"` : ''} href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${turnTag(it)}${sub ? `<span class="small">${esc(sub)}</span>` : ''}${bis}</span>${n ? `<span class="cnt" title="${verb} ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
 const winner = a => (a.p ? (getP(a.p) || { name: a.pn }).name : 'Disenchanted');
 
 // Raid night: klik det der dropper, og del det ud bagefter. Her vises kun BiS, ikke hvem der har fået hvad.
@@ -457,11 +490,11 @@ function viewRaid() {
   const items = filterItems(), people = nightPeople(), su = signups(UI.date), st = playerStats();
   const ds = drops(), left = ds.filter(x => !x.given).length, cnt = {};
   for (const x of ds) cnt[x.item] = (cnt[x.item] || 0) + 1;
-  const card = it => itemCard(it, 'drop', '', cnt[it.id], cnt[it.id], bisLine(bisPlayers(it.id, people.ids, st)), 'Dropped');
+  const card = it => itemCard(it, 'drop', '', cnt[it.id], cnt[it.id], bisLine(bisPlayers(it.id, people.ids, st)), 'Dropped', fullText(it));
   const distBtn = `<button class="btn primary dist-btn" data-act="distribute">Distribute loot${left ? ` (${left})` : ''}</button>`;
   const dropRow = id => {
     const it = getItem(id) || {};
-    return `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: +id }, false)}<span class="small muted">${esc([it.slot, it.boss].filter(Boolean).join(' · '))}</span></span><span class="stepper"><button data-act="undrop" data-id="${id}" aria-label="One less">−</button><b>${cnt[id]}</b><button data-act="drop" data-id="${id}" aria-label="One more">＋</button></span></div>`;
+    return `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: +id }, false)}<span class="small muted">${esc([it.slot, it.boss].filter(Boolean).join(' · '))}</span></span><span class="stepper"><button data-act="undrop" data-id="${id}" aria-label="One less">−</button><b>${cnt[id]}</b><button data-act="drop" data-id="${id}" aria-label="One more" ${it.id && fullText(it) ? `class="off" title="${esc(fullText(it))}"` : ''}>＋</button></span></div>`;
   };
   return teamBar(`<input type="date" data-chg="date" value="${esc(UI.date)}" aria-label="Raid date">
       <select data-chg="date" aria-label="Raid nights">${raidDates().map(d => opt(d, fmtDay(d) + (d === today() ? ' (today)' : ''), UI.date)).join('')}</select>`)
@@ -485,7 +518,7 @@ function awardRow(a) {
 }
 
 function viewPlayers() {
-  const st = playerStats(), all = UI.scope === 'all', q = norm(UI.q);
+  const all = UI.scope === 'all', size = all ? '' : sizeOf(UI.team), st = playerStats(size), q = norm(UI.q);
   const gotHere = new Set(awards().filter(a => a.team === UI.team).map(a => a.p));
   const val = (p, k) => { const s = st[p.id] || NO_STATS; return ['ms', 'os', 'last'].includes(k) ? s[k] : s.slots[k] || 0; };
   const list = Object.values(players().map)
@@ -497,7 +530,7 @@ function viewPlayers() {
   const h = (k, l) => `<th><button class="${UI.sort === k ? 'on' : ''}" data-act="sort" data-k="${esc(k)}">${esc(l)}</button></th>`;
   const sum = k => list.reduce((n, p) => n + val(p, k), 0), dot = '<span class="z">·</span>';
   return teamBar(`<span class="spacer"></span><input type="text" id="q" data-inp="q" value="${esc(UI.q)}" placeholder="Search player or class…"><button class="btn" data-act="addPlayer">＋ Add player</button>`, true)
-    + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, from all raids. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, or a heading to sort.</p>
+    + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, ${size ? `<b>only from ${size}-man raids</b>` : 'from 10-, 20- and 40-man raids together'}. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, or a heading to sort.</p>
     <div class="table-wrap"><table class="matrix"><thead><tr>${h('name', 'Player')}${h('ms', 'MS')}${h('os', 'OS')}${SLOTS.map(s => h(s, s)).join('')}${h('last', 'Last MS')}</tr></thead><tbody>${list.map(p => {
       const s = st[p.id] || NO_STATS;
       return `<tr><td>${pName(p.id)} <span class="small muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team10 || p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
@@ -561,8 +594,11 @@ function viewSettings() {
     : `${list.length ? `<table><tbody>${list.map(([k, e]) => `<tr><td>${esc(e)}</td><td style="text-align:right"><button class="btn small danger" data-act="removeCouncil" data-key="${esc(k)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Nobody added yet.</p>'}
       <div class="row" style="margin-top:10px"><input type="text" id="council-email" placeholder="name@gmail.com" autocomplete="off" class="grow"><button class="btn primary" data-act="addCouncil">＋ Give access</button></div>`;
   const size = k => Object.values(players().map).filter(p => p.active && onTeam(p, k)).length;
+  const lim = (raid, key, name) => `<label class="lim"><span>${esc(name)}</span><input type="number" min="1" max="20" data-chg="limit" data-r="${raid}" data-b="${esc(key)}" value="${limitOf(raid, key)}"></label>`;
+  const limits = `<div class="card" style="max-width:720px"><div class="row" style="margin-bottom:6px"><h3>Items per boss</h3><span class="spacer"></span>${L.settings.limits ? '<button class="btn small" data-act="limitsReset">Use standard numbers</button>' : ''}</div><p class="small muted" style="margin:0">How many epics a boss drops per kill. Nobody can mark more than this on Raid night. Quest items, books and shards are counted on their own, one of each. Trash has no limit, and imports are never stopped.</p>
+    ${Object.entries(RAIDS).map(([k, r]) => `<h4 class="lim-h">${esc(r.name)} <span class="muted">${r.size}-man</span></h4><div class="lims">${r.bosses.map(b => lim(k, b, b)).join('')}${k === 'ony' ? lim(k, 'bag', 'Onyxia Hide Backpack') : ''}</div>`).join('')}</div>`;
   return `<div class="card" style="max-width:720px"><h3 style="margin-bottom:6px">Loot council</h3><p class="small muted" style="margin:0 0 10px">They sign in here with Google and can use everything on Topform Loot except this Settings page. They cannot open the Raid Roster. Officers on the Raid Roster already have access and do not need to be added.</p>${body}</div>
-    <div class="card" style="max-width:720px"><h3 style="margin-bottom:6px">Teams that use this page</h3><p class="small muted" style="margin:0 0 6px">Teams that are off are hidden in the menus. Their loot is kept, and they can be switched on again at any time. The names come from Raid Roster → Settings.</p>${allTeams().map(k => `<label class="aw" style="cursor:pointer"><input type="checkbox" data-chg="teamOn" data-t="${esc(k)}" ${teamOff(k) ? '' : 'checked'}><span class="it-t"><b>${esc(teamLabel(k))}</b></span><span class="small muted">${k === '40' ? 'both 20-man teams together' : plural(size(k), 'player')}</span></label>`).join('')}</div>`;
+    <div class="card" style="max-width:720px"><h3 style="margin-bottom:6px">Teams that use this page</h3><p class="small muted" style="margin:0 0 6px">Teams that are off are hidden in the menus. Their loot is kept, and they can be switched on again at any time. The names come from Raid Roster → Settings.</p>${allTeams().map(k => `<label class="aw" style="cursor:pointer"><input type="checkbox" data-chg="teamOn" data-t="${esc(k)}" ${teamOff(k) ? '' : 'checked'}><span class="it-t"><b>${esc(teamLabel(k))}</b></span><span class="small muted">${k === '40' ? 'both 20-man teams together' : plural(size(k), 'player')}</span></label>`).join('')}</div>${limits}`;
 }
 
 const VIEWS = { raid: viewRaid, players: viewPlayers, history: viewHistory, table: viewTable, import: viewImport, settings: viewSettings };
@@ -637,7 +673,7 @@ const DIALOGS = {
         : `${isBag ? `<span class="small muted">Roll in game · ${ids.filter(p => !bags.has(p)).length} of ${ids.length} can roll</span>` : ''}${top.map((s, i) => `<button class="btn small sug" data-act="quickGive" data-drop="${esc(x.id)}" data-id="${it.id}" data-p="${esc(s.p.id)}" title="Give to ${esc(s.p.name)} as main spec">${!i && s.fit === 0 ? '★ ' : ''}<span class="pl" style="${clsVar(s.p.cls)}">${esc(s.p.name)}</span>${UI.team === '40' && s.p.team ? ` <span class="tag">${esc(s.p.team)}</span>` : ''} ${s.bis ? bisTag(s.bis) : ''} <span class="muted">${s.s.ms} MS</span></button>`).join('')}<button class="btn small primary" data-act="openItem" data-id="${it.id}" data-drop="${esc(x.id)}">${isBag ? 'Pick the winner…' : 'Choose…'}</button>`}</span></div>`;
     };
     return `<div class="row"><h3 style="margin:0">Distribute loot</h3><span class="muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span><span class="spacer"></span>${ds.length ? `<span class="pill ${left ? 'warn' : 'ok'}">${left ? left + ' left to give' : 'All handed out'}</span>` : ''}${closeBtn}</div>
-      <p class="small muted" style="margin:6px 0 0">Click a name to give the item as main spec, or Choose… for everyone in the raid, off-spec and disenchant. MS = main-spec items so far.</p>
+      <p class="small muted" style="margin:6px 0 0">Click a name to give the item as main spec, or Choose… for everyone in the raid, off-spec and disenchant. MS = main-spec items so far in ${sizeOf(UI.team)}-man raids.</p>
       <div class="give-list tall">${[...ds.filter(x => !x.given), ...ds.filter(x => x.given)].map(row).join('') || '<div class="empty">Nothing is marked as dropped. Close this and click the items that dropped.</div>'}
       ${other.length ? `<h3 style="margin:16px 0 4px">Also given this night</h3>${other.map(awardRow).join('')}` : ''}</div>`;
   },
@@ -672,11 +708,16 @@ const DIALOGS = {
   },
   player(m) {
     const p = getP(m.id); if (!p) return '<p>Player not found.</p><div class="actions"><button class="btn" data-act="close">Close</button></div>';
-    const s = playerStats()[p.id] || NO_STATS;
+    const s = playerStats('')[p.id] || NO_STATS, sizes = ['20', '40', '10'].filter(z => s.list.some(a => sizeOf(a.team) === z));
+    const sum = z => {
+      const x = playerStats(z)[p.id] || NO_STATS;
+      return `<div class="pills" style="margin:8px 0"><b class="sz">${z}-man</b><span class="pill ok">${x.ms} main spec</span><span class="pill warn">${x.os} off-spec</span>${SLOTS.filter(k => x.slots[k] || x.osSlots[k]).map(k => `<span class="pill">${k} <b>${(x.slots[k] || 0) + (x.osSlots[k] || 0)}</b></span>`).join('')}</div>`;
+    };
+    const loot = a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), teamLabel(a.team), a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`;
     return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
-      <div class="pills" style="margin:12px 0"><span class="pill ok">${s.ms} main spec</span><span class="pill warn">${s.os} off-spec</span>${SLOTS.filter(k => s.slots[k] || s.osSlots[k]).map(k => `<span class="pill">${k} <b>${(s.slots[k] || 0) + (s.osSlots[k] || 0)}</b></span>`).join('')}</div>
+      <div style="margin:12px 0">${sizes.map(sum).join('')}</div>
       <div class="seg" style="margin-bottom:10px"><button class="${m.bis ? '' : 'active'}" data-act="playerTab" data-v="">Loot</button><button class="${m.bis ? 'active' : ''}" data-act="playerTab" data-v="1">BiS list</button></div>
-      <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), teamLabel(a.team), a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
+      <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(loot).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
   },
   addPlayer(m) {
     const p = (m.id && L.players[m.id]) || {}, pt = pugTeam(p.team), cur = pt.team10 ? '10:' + pt.team10 : pt.team ? '20:' + pt.team : '';
@@ -716,7 +757,8 @@ ACT.team = d => {
   go();
 };
 ACT.drop = d => {
-  const it = getItem(d.id);
+  const it = getItem(d.id), full = it && fullText(it);
+  if (full) return toast(`${full}. Take one away first${canSettings() ? ', or change the number under Settings' : ''}.`);
   if (it) write({ [`nights/${nightKey()}/drops/${uid()}`]: { item: it.id, at: Date.now(), by: CLOUD.user ? CLOUD.user.email : '' } });
 };
 ACT.undrop = d => {
@@ -726,6 +768,7 @@ ACT.undrop = d => {
 };
 ACT.distribute = () => openDlg({ kind: 'dist' });
 ACT.bagReset = () => { const was = L.settings.bagReset || null; write({ 'settings/bagReset': Date.now() }); toast('New bag round: everyone can roll again', { 'settings/bagReset': was }); };
+ACT.limitsReset = () => { const was = L.settings.limits || null; write({ 'settings/limits': null }); toast('Standard numbers are back', { 'settings/limits': was }); };
 ACT.raid = d => { UI.raid = d.r; UI.boss = ''; UI.q = ''; go(); };
 ACT.boss = d => { UI.boss = UI.boss === d.b ? '' : d.b; UI.q = ''; go(); };
 ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
@@ -998,6 +1041,11 @@ const CHG = {
   // Retter man navnet ét sted, rettes det for alle rækker med samme navn
   impP: (v, d) => { const raw = UI.imp.rows[d.i].raw; UI.imp.rows.filter(r => r.raw === raw).forEach(r => { r.p = v; r.how = v ? 'ok' : 'new'; }); matchImport(); render(); },
   teamOn: (v, d, el) => write({ ['settings/teamsOff/' + fbKey(d.t)]: el.checked ? null : true }),
+  limit: (v, d, el) => {
+    const n = Math.round(+v);
+    if (!(n >= 1 && n <= 20)) { el.value = limitOf(d.r, d.b); return toast('Write a number from 1 to 20'); }
+    write({ ['settings/limits/' + fbKey(d.b)]: n });
+  },
   person: (v, d, el) => {
     const s = new Set(nightPeople().ids);
     if (el.checked) s.add(d.p); else if (gotLootTonight(d.p)) { el.checked = true; return toast('This player got loot this night, so they stay on the list'); } else s.delete(d.p);
