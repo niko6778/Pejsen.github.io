@@ -149,3 +149,40 @@ body::after {
 .btn:not(.ghost):hover { border-color: var(--accent); }
 /* Vinduer og den faste navnekolonne må ikke være gennemsigtige */
 .dialog, .toast, .matrix th:first-child, .matrix td:first-child { background: var(--solid); }
+
+/* Hold delt op efter størrelse */
+.teams { flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.teams button { padding: 8px 14px; }
+.tg { display: inline-flex; align-items: center; gap: 2px; }
+.tg + .tg { border-left: 1px solid var(--line-2); padding-left: 10px; }
+.tg-l { font-size: 11px; font-weight: 700; color: var(--muted); padding: 0 6px; white-space: nowrap; }
+[hidden] { display: none !important; }
+
+/* Droppet loot og uddeling */
+.side-top { position: sticky; top: 64px; z-index: 2; }
+.drop-list { max-height: 46vh; overflow-y: auto; }
+.stepper { display: inline-flex; align-items: center; gap: 4px; }
+.stepper b { min-width: 16px; text-align: center; }
+.stepper button { border: 1px solid var(--line-2); background: var(--slot); color: var(--text); border-radius: 6px; width: 28px; height: 28px; cursor: pointer; font-weight: 700; }
+.stepper button:hover { border-color: var(--accent); }
+.dist-btn { width: 100%; margin-top: 12px; padding: 12px; font-size: 15px; justify-content: center; }
+.dist-bar { display: none; }
+.dialog.wide.xl { max-width: 1000px; }
+.give-list.tall { max-height: 68vh; }
+.dist { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+.dist .it-t { flex: 1 1 220px; }
+.dist-a { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.dist.done { opacity: .75; }
+.sug .muted { font-weight: 500; }
+@media (max-width: 900px) {
+  .side-top { position: static; }
+  .side-top .dist-btn { display: none; }
+  .dist-bar { display: block; position: sticky; bottom: 0; padding: 8px 0 12px; z-index: 3; }
+  .dist-bar .dist-btn { margin: 0; box-shadow: 0 4px 18px rgba(0, 0, 0, .5); }
+  .toast { bottom: 84px; }
+}
+@media (max-width: 720px) {
+  .teams button { flex: none; padding: 9px 12px; }
+  .tg + .tg { border-left: 0; padding-left: 0; }
+  .dist { flex-wrap: wrap; } .dist .it-t { flex: 1 1 200px; } .dist-a { flex: 1 1 100%; justify-content: flex-start; }
+}

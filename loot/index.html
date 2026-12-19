@@ -6,7 +6,7 @@
   <title>Loot · Topform</title>
   <!-- Samme farver og knapper som raid-roster; loot.css har kun det ekstra. Tæl ?v= op ved hver opdatering. -->
   <link rel="stylesheet" href="../style.css?v=50">
-  <link rel="stylesheet" href="loot.css?v=2">
+  <link rel="stylesheet" href="loot.css?v=3">
   <link rel="icon" href="logo.png" type="image/png">
   <!-- Wowhead viser item-tooltip, når man holder musen over et item -->
   <script>const whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };</script>
@@ -24,7 +24,8 @@
         <button data-act="tab" data-tab="history">History</button>
         <button data-act="tab" data-tab="table">Loot table</button>
         <button data-act="tab" data-tab="import">Import</button>
-        <a class="tab-link first" href="../">Raid Roster ↗</a>
+        <button data-act="tab" data-tab="settings" class="officer-only" hidden>Settings</button>
+        <a class="tab-link first officer-only" href="../" hidden>Raid Roster ↗</a>
         <a class="tab-link" href="https://niko6778.github.io/topform-logs/">Raid Lab ↗</a>
       </nav>
       <div class="top-right">
@@ -47,6 +48,7 @@
   <script src="loot-data.js?v=2"></script>
   <script src="bis-data.js?v=1"></script>
   <script src="import.js?v=1"></script>
-  <script src="loot.js?v=2"></script>
+  <script src="roster-copy.js?v=1"></script>
+  <script src="loot.js?v=3"></script>
 </body>
 </html>

@@ -3329,6 +3329,7 @@ function pushCloud() {
     }
     CLOUD.rev = base + 1;
     pushPublicPlayers();
+    LootRoster.push(S); // renset kopi til loot council (loot/roster-copy.js)
     CLOUD.lastJson = json;
   }, false);
 }
@@ -3417,6 +3418,7 @@ function startCloud() {
           applyRemote(v, true);
         } else { CLOUD.rev = v.rev || 0; CLOUD.lastJson = v.json; }
         pushPublicPlayers();
+        LootRoster.push(S);
         setSyncStatus();
         return;
       }
