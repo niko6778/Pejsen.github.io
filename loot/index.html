@@ -6,7 +6,7 @@
   <title>Loot · Topform</title>
   <!-- Samme farver og knapper som raid-roster; loot.css har kun det ekstra. Tæl ?v= op ved hver opdatering. -->
   <link rel="stylesheet" href="../style.css?v=50">
-  <link rel="stylesheet" href="loot.css?v=5">
+  <link rel="stylesheet" href="loot.css?v=6">
   <link rel="icon" href="logo.png" type="image/png">
   <!-- Wowhead viser item-tooltip, når man holder musen over et item -->
   <script>const whTooltips = { colorLinks: false, iconizeLinks: false, renameLinks: false };</script>
@@ -23,6 +23,7 @@
         <button data-act="tab" data-tab="players">Players</button>
         <button data-act="tab" data-tab="history">History</button>
         <button data-act="tab" data-tab="table">Loot table</button>
+        <button data-act="tab" data-tab="farm">BiS farm</button>
         <button data-act="tab" data-tab="import">Import</button>
         <button data-act="tab" data-tab="settings" class="officer-only" hidden>Settings</button>
         <a class="tab-link first officer-only" href="../" hidden>Raid Roster ↗</a>
@@ -46,9 +47,10 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <script src="loot-data.js?v=2"></script>
-  <script src="bis-data.js?v=1"></script>
+  <script src="bis-data.js?v=2"></script>
+  <script src="gear-data.js?v=2"></script>
   <script src="import.js?v=1"></script>
   <script src="roster-copy.js?v=2"></script>
-  <script src="loot.js?v=6"></script>
+  <script src="loot.js?v=7"></script>
 </body>
 </html>

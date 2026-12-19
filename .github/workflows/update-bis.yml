@@ -1,0 +1,55 @@
+# Ser torsdag, søndag og mandag kl. 17:30 (dansk tid), om BiS-listerne på wowtbc.gg er ændret.
+# Er de det, gemmes de nye lister, og loot-siden opdateres. Ellers sker der ikke noget.
+name: Update BiS lists
+on:
+  schedule:
+    # GitHub regner i UTC: 15:30 er 17:30 om sommeren, 16:30 er 17:30 om vinteren
+    - cron: '30 15 * * 0,1,4'
+    - cron: '30 16 * * 0,1,4'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  actions: write   # så jobbet kan holde sin egen tidsplan i live (se sidste trin)
+concurrency:
+  group: update-bis
+env:
+  TZ: Europe/Copenhagen
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 15
+    steps:
+      - name: Is it 17:30 in Denmark?
+        id: time
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          # Ser på hvilken tidsplan der startede jobbet, ikke på uret: GitHub kan starte det for sent
+          case "$CRON $(date +%z)" in
+            '30 15 '*+0100|'30 16 '*+0200) echo "run=no" >> "$GITHUB_OUTPUT";;
+            *) echo "run=yes" >> "$GITHUB_OUTPUT";;
+          esac
+      - uses: actions/checkout@v4
+        if: steps.time.outputs.run == 'yes'
+      - name: Compare with wowtbc.gg and publish changes
+        if: steps.time.outputs.run == 'yes'
+        run: |
+          perl tools/update-bis.pl | tee result.txt
+          cat result.txt >> "$GITHUB_STEP_SUMMARY"
+          git add loot
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "BiS lists updated from wowtbc.gg" -m "$(tail -n 1 result.txt)"
+          git pull --rebase && git push
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds"
+      - name: Keep the schedule alive
+        # GitHub slår planlagte jobs fra efter 60 dage uden ændringer i repoet. At "slå jobbet til" nulstiller den tæller.
+        if: always()
+        continue-on-error: true
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/update-bis.yml/enable"

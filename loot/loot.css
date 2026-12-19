@@ -203,3 +203,15 @@ a.item.full:not(.given) { opacity: .45; }
 .lim { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .lim input { width: 64px; text-align: center; }
 .sz { min-width: 52px; align-self: center; }
+
+/* BiS farm */
+.farm-t { font-size: 17px; margin: 22px 0 10px; }
+.farm-g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 14px; align-items: start; }
+.farm-g .card { margin: 0; }
+.farm-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
+.farm-h h3 { margin: 0; }
+.farm-no { min-width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; font-weight: 800; background: var(--info-bg); color: var(--info); }
+.farm-n { font-size: 16px; white-space: nowrap; }
+.farm .have { opacity: .65; }
+.farm details { margin-top: 8px; } .farm summary { cursor: pointer; padding: 4px 0; }
+#farm-who { max-width: 100%; }
