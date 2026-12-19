@@ -183,26 +183,35 @@ let PCACHE = null;
 function players() {
   if (PCACHE) return PCACHE;
   ACACHE = null;
+  // Spillere vises med deres Discord-navn. ig = navnet i spillet, names = alle navne de kan findes på
+  // ("Enslayed / Healluminati" findes på begge dele).
+  const who = p => {
+    const ig = p.name || '', d = (p.discord || '').trim(), names = [...new Set([ig, d, ...d.split(/\s+-\s+|[/\\|]+/)].map(norm).filter(Boolean))];
+    return { name: d || ig || '?', ig, names };
+  };
   const map = {}, byName = {}, same = {};
   for (const [id, p] of Object.entries(R.players)) {
-    map[id] = { id, name: p.name || '?', cls: p.cls || '', spec: p.spec || '', team: p.team20 || teamParent(p.team10), team10: p.team10 || '', team40: !!p.team40, active: p.active !== false };
-    byName[norm(p.name)] = id;
+    map[id] = { id, ...who(p), cls: p.cls || '', spec: p.spec || '', team: p.team20 || teamParent(p.team10), team10: p.team10 || '', team40: !!p.team40, active: p.active !== false };
+    for (const n of map[id].names) if (!byName[n] || n === norm(p.name)) byName[n] = id; // ingame-navnet vinder
   }
-  // En pug, der senere kommer på rosteret med samme navn, slås sammen med roster-spilleren
+  // En pug slås sammen med roster-spilleren, når man har valgt det (same), eller når navnet er det samme
   for (const [id, p] of Object.entries(L.players)) {
     if (map[id]) continue;
-    const r = byName[norm(p.name)];
+    const r = p.same && map[p.same] ? p.same : byName[norm(p.name)];
     if (r) { same[id] = r; continue; }
-    map[id] = { id, name: p.name || '?', cls: p.cls || '', spec: p.spec || '', ...pugTeam(p.team), active: true, pug: true };
+    map[id] = { id, ...who(p), cls: p.cls || '', spec: p.spec || '', ...pugTeam(p.team), active: true, pug: true };
   }
   return (PCACHE = { map, same });
 }
 const canon = pid => (pid && players().same[pid]) || pid || '';
 const getP = pid => players().map[canon(pid)];
+// Søg på Discord-navn, ingame-navn eller klasse. igName = ingame-navnet, når det er et andet end det viste
+const hits = (p, q) => norm([p.name, p.ig, p.cls].join(' ')).includes(q);
+const igName = p => (p.ig && norm(p.ig) !== norm(p.name) ? p.ig : '');
 const clsVar = c => `--cls:${CLASS_COLOR[c] || 'var(--text)'}`;
 function pName(pid, fallback = {}) {
   const p = getP(pid);
-  return `<button class="pl" data-act="openPlayer" data-p="${esc(canon(pid))}" style="${clsVar(p ? p.cls : fallback.cls)}">${esc(p ? p.name : fallback.pn || '?')}</button>`;
+  return `<button class="pl" data-act="openPlayer" data-p="${esc(canon(pid))}" ${p && igName(p) ? `title="In-game: ${esc(p.ig)}"` : ''} style="${clsVar(p ? p.cls : fallback.cls)}">${esc(p ? p.name : fallback.pn || '?')}</button>`;
 }
 
 const weekBoxes = () => [...Object.values(R.weeks), ...Object.values((R.forty || {}).weeks || {})];
@@ -441,7 +450,7 @@ function viewPlayers() {
   const gotHere = new Set(awards().filter(a => a.team === UI.team).map(a => a.p));
   const val = (p, k) => { const s = st[p.id] || NO_STATS; return ['ms', 'os', 'last'].includes(k) ? s[k] : s.slots[k] || 0; };
   const list = Object.values(players().map)
-    .filter(p => (all ? p.active || st[p.id] : (onTeam(p, UI.team) && p.active) || gotHere.has(p.id)) && (!q || norm(p.name + p.cls).includes(q)))
+    .filter(p => (all ? p.active || st[p.id] : (onTeam(p, UI.team) && p.active) || gotHere.has(p.id)) && (!q || hits(p, q)))
     .sort((a, b) => {
       const x = val(a, UI.sort), y = val(b, UI.sort);
       return (UI.sort !== 'name' && x !== y ? (y > x ? 1 : -1) : 0) || a.name.localeCompare(b.name);
@@ -452,7 +461,7 @@ function viewPlayers() {
     + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, from all raids. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, or a heading to sort.</p>
     <div class="table-wrap"><table class="matrix"><thead><tr>${h('name', 'Player')}${h('ms', 'MS')}${h('os', 'OS')}${SLOTS.map(s => h(s, s)).join('')}${h('last', 'Last MS')}</tr></thead><tbody>${list.map(p => {
       const s = st[p.id] || NO_STATS;
-      return `<tr><td>${pName(p.id)} <span class="small muted">${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team10 || p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
+      return `<tr><td>${pName(p.id)} <span class="small muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team10 || p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
     }).join('') || `<tr><td colspan="${SLOTS.length + 4}" class="empty">No players here yet.</td></tr>`}</tbody>${list.length ? `<tfoot><tr><td><b>Total</b></td><td class="tot">${sum('ms')}</td><td>${sum('os')}</td>${SLOTS.map(s => `<td><b>${sum(s)}</b></td>`).join('')}<td></td></tr></tfoot>` : ''}</table></div></div>`;
 }
 
@@ -500,7 +509,7 @@ function viewImport() {
     <div class="table-wrap"><table><thead><tr><th></th><th>Date</th><th>Name in addon</th><th>Player</th><th>Item</th><th>Boss</th><th>Team</th><th>Type</th><th>Status</th></tr></thead><tbody>${imp.rows.map((r, i) => {
       const it = getItem(r.item);
       return `<tr class="${r.on ? '' : 'skip'}"><td><input type="checkbox" data-chg="impOn" data-i="${i}" ${r.on ? 'checked' : ''} aria-label="Import this item"></td><td><input type="date" data-chg="impDate" data-i="${i}" value="${esc(r.date)}" aria-label="Date"></td><td>${esc(r.raw || '–')}</td>
-      <td>${r.raw ? `<select data-chg="impP" data-i="${i}" aria-label="Player">${opt('', '＋ New player: ' + bareName(r.raw), r.p)}${pl.map(p => opt(p.id, p.name + (p.cls ? ` (${p.cls})` : ''), r.p)).join('')}</select>` : '<span class="muted">–</span>'}</td>
+      <td>${r.raw ? `<select data-chg="impP" data-i="${i}" aria-label="Player">${opt('', '＋ New player: ' + bareName(r.raw), r.p)}${pl.map(p => opt(p.id, p.name + (igName(p) ? ` – ${p.ig}` : '') + (p.cls ? ` (${p.cls})` : ''), r.p)).join('')}</select>` : '<span class="muted">–</span>'}</td>
       <td>${itemLink({ item: r.item, name: r.name })}</td><td>${esc(it ? it.boss : r.boss) || '<span class="muted">unknown</span>'}</td><td class="nowrap">${esc(teamLabel(impTeam(r)))}</td><td><select data-chg="impType" data-i="${i}" aria-label="Type">${Object.keys(TYPES).map(t => opt(t, t.toUpperCase(), r.type)).join('')}</select></td><td>${status(r)}</td></tr>`;
     }).join('')}</tbody></table></div></div>`;
 }
@@ -567,6 +576,13 @@ function bisWishes(p, s) {
   const best = l.filter(x => x.b.worn), got = best.filter(x => s.items[x.it.id]).length;
   return `<p class="small muted" style="margin:0 0 4px">${got} of ${best.length} BiS raid items given. Drops in the top 5 for ${esc(bisSpecName(n))} on <a href="https://wowtbc.gg/warcraftforever/bis-list/${BIS_SPECS[n][2]}/" target="_blank" rel="noopener">wowtbc.gg</a>.</p>` + l.map(({ it, b }) => `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: it.id }, false)}<span class="small muted">${esc([it.slot, it.boss, (RAIDS[it.raid] || {}).name].filter(Boolean).join(' · '))}</span></span>${bisTag(b)}${s.items[it.id] ? '<span class="pill ok">✓ has it</span>' : ''}</div>`).join('');
 }
+// Roster-spillere til "Same person as": dem der ligner mest, øverst
+function sameOpts(p) {
+  const l = Object.values(players().map).filter(x => !x.pug).sort((a, b) => a.name.localeCompare(b.name));
+  const near = l.filter(x => looksLike(p.name, x) && x.cls === p.cls), cls = l.filter(x => x.cls === p.cls && !near.includes(x)), rest = l.filter(x => x.cls !== p.cls);
+  const o = list => list.map(x => opt(x.id, x.name + (igName(x) ? ` – ${x.ig}` : '') + (x.cls ? ` (${x.cls})` : ''), '')).join('');
+  return [['Looks similar', near], [p.cls || 'Class', cls], ['Everyone else', rest]].map(([t, list]) => (list.length ? `<optgroup label="${esc(t)}">${o(list)}</optgroup>` : '')).join('');
+}
 // Spillere et item kan gives til: dem i raidet, ellers alle
 const givePeople = all => { const ids = nightPeople().ids; return all || !ids.length ? Object.values(players().map).filter(p => p.active).map(p => p.id) : ids; };
 const DIALOGS = {
@@ -589,9 +605,9 @@ const DIALOGS = {
   // Giv et item: foreslåede spillere øverst
   give(m) {
     const it = getItem(m.id), everyone = m.all || !nightPeople().ids.length, q = norm(m.q);
-    const list = suggestions(it, givePeople(m.all)).filter(x => !q || norm(x.p.name + x.p.cls).includes(q));
+    const list = suggestions(it, givePeople(m.all)).filter(x => !q || hits(x.p, q));
     const usable = list.filter(x => x.fit < 2), shown = m.unfit || q ? list : usable;
-    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
+    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${igName(x.p) ? esc(x.p.ig) + ' · ' : ''}${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
     return itemHead(it) + bisSpecs(it) + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span></div>
       ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
       <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button></div>
@@ -606,15 +622,15 @@ const DIALOGS = {
   player(m) {
     const p = getP(m.id); if (!p) return '<p>Player not found.</p><div class="actions"><button class="btn" data-act="close">Close</button></div>';
     const s = playerStats()[p.id] || NO_STATS;
-    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
+    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
       <div class="pills" style="margin:12px 0"><span class="pill ok">${s.ms} main spec</span><span class="pill warn">${s.os} off-spec</span>${SLOTS.filter(k => s.slots[k] || s.osSlots[k]).map(k => `<span class="pill">${k} <b>${(s.slots[k] || 0) + (s.osSlots[k] || 0)}</b></span>`).join('')}</div>
       <div class="seg" style="margin-bottom:10px"><button class="${m.bis ? '' : 'active'}" data-act="playerTab" data-v="">Loot</button><button class="${m.bis ? 'active' : ''}" data-act="playerTab" data-v="1">BiS list</button></div>
       <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), teamLabel(a.team), a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
   },
   addPlayer(m) {
     const p = (m.id && L.players[m.id]) || {}, pt = pugTeam(p.team), cur = pt.team10 ? '10:' + pt.team10 : pt.team ? '20:' + pt.team : '';
-    return `<h3>${m.id ? 'Edit player' : 'Add player'}</h3><div class="form"><label for="np-name">Character</label><input type="text" id="np-name" value="${esc(p.name || m.name || '')}" autocomplete="off"><label for="np-spec">Class</label><select id="np-spec">${specOpts(p.cls ? p.cls + ':' + p.spec : '')}</select><label for="np-team">Belongs to</label><select id="np-team">${opt('', 'Pug / no team', cur)}${allTeams().filter(t => t !== '40').map(t => opt(t, teamLabel(t), cur)).join('')}</select></div>
-      <p class="small muted">${m.id ? 'Their loot history follows along. Is it someone from the Raid Roster? Write the exact name from there, and the two become one player.' : `Added to the raid on ${fmtDay(UI.date)} for ${esc(teamLabel(UI.team))}. Regular raiders are best added on the Raid Roster.`}</p><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="savePlayer">Save</button></div>`;
+    return `<h3>${m.id ? 'Edit player' : 'Add player'}</h3><div class="form"><label for="np-name">Character</label><input type="text" id="np-name" value="${esc(p.name || m.name || '')}" autocomplete="off"><label for="np-spec">Class</label><select id="np-spec">${specOpts(p.cls ? p.cls + ':' + p.spec : '')}</select><label for="np-team">Belongs to</label><select id="np-team">${opt('', 'Pug / no team', cur)}${allTeams().filter(t => t !== '40').map(t => opt(t, teamLabel(t), cur)).join('')}</select>${m.id ? `<label for="np-same">Same person as</label><select id="np-same">${opt('', 'No one on the roster', '')}${sameOpts(p)}</select>` : ''}</div>
+      <p class="small muted">${m.id ? 'Their loot history follows along. If you choose someone under "Same person as", the two become one player, also in later imports.' : `Added to the raid on ${fmtDay(UI.date)} for ${esc(teamLabel(UI.team))}. Regular raiders are best added on the Raid Roster.`}</p><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="savePlayer">Save</button></div>`;
   },
   editAward(m) {
     const a = L.awards[m.id], cur = canon(a.p);
@@ -626,7 +642,7 @@ const DIALOGS = {
   },
   people(m) {
     const su = signups(UI.date), q = norm(m.q), on = new Set(nightPeople().ids);
-    const list = Object.values(players().map).filter(p => p.active && (!q || norm(p.name + p.cls).includes(q)))
+    const list = Object.values(players().map).filter(p => p.active && (!q || hits(p, q)))
       .sort((a, b) => (m.order[a.id] ?? 3) - (m.order[b.id] ?? 3) || a.name.localeCompare(b.name));
     return `<div class="row"><h3 style="margin:0">Who is in the raid?</h3><span class="muted">${on.size} chosen</span><span class="spacer"></span>${closeBtn}</div>
       <div class="row" style="margin-top:8px"><input type="text" id="pp-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="peopleSignups">Add everyone signed up</button><button class="btn" data-act="peopleReset">Use the roster again</button></div>
@@ -710,7 +726,13 @@ ACT.editPlayer = d => openDlg({ kind: 'addPlayer', form: true, id: d.p, back: UI
 ACT.savePlayer = () => {
   const m = UI.dlg, name = $('np-name').value.trim(), [cls, spec] = $('np-spec').value.split(':');
   if (!name) return toast('Write the character name');
-  const same = Object.values(players().map).find(p => norm(p.name) === norm(name) && p.id !== m.id);
+  const to = m.id && $('np-same') && $('np-same').value;
+  if (to) {
+    const was = L.players[m.id]; UI.dlg = null;
+    write({ ['players/' + m.id]: { ...was, same: to }, ['alias/' + fbKey(norm(was.name))]: to }); // også til næste import
+    return toast(`${was.name} is now ${getP(to).name}`, { ['players/' + m.id]: was, ['alias/' + fbKey(norm(was.name))]: null });
+  }
+  const same = Object.values(players().map).find(p => p.names.includes(norm(name)) && p.id !== m.id);
   if (same && m.id && same.pug) return toast(`${same.name} already exists`);
   const id = m.id || (same ? same.id : 'm_' + uid()), ch = {};
   if (!same || m.id) ch['players/' + id] = { name, cls: cls || '', spec: spec || '', team: $('np-team').value };
@@ -760,7 +782,7 @@ async function fetchSignups(ids, date) {
       if (R.players[pid] || L.players[pid]) continue;
       // Ukendt spiller: "Jonas | Karakter" → "Karakter", som på rosteret
       const spec = raw.replace(/1$/, ''), parts = String(x.name || '').replace(/\([^)]*\)/g, ' ').split(/\s+-\s+|\s*[/\\|]+\s*/).map(s => s.trim()).filter(Boolean);
-      ch['players/' + pid] = { name: parts.pop() || 'Unknown', cls, spec: cls && CLASSES[cls][spec] ? spec : '', team: '' };
+      ch['players/' + pid] = { name: parts.pop() || 'Unknown', discord: String(x.name || '').trim(), cls, spec: cls && CLASSES[cls][spec] ? spec : '', team: '' };
     }
   }
   ch['signups/' + date] = { people, events, at: Date.now() };
@@ -818,12 +840,22 @@ ACT.saveItem = async () => {
 ACT.delItem = d => { const it = L.items[d.id]; UI.dlg = null; write({ ['items/' + d.id]: null }); toast(`${it.name} removed from the table`, { ['items/' + d.id]: it }); };
 
 // ----- Import fra addon -----
+// Ligner navnet i addon'et en spiller? "Danværs Forever" ~ Danvers, "Dødensdill Ii" ~ Dødensdiller
+const fold = s => norm(s).replace(/æ/g, 'e').replace(/ø/g, 'o').replace(/ß/g, 'ss');
+function looksLike(raw, p) {
+  const b = fold(bareName(raw));
+  return p.names.map(fold).some(n => {
+    if (n.length < 3 || b.length < 3) return false;
+    let i = 0; while (i < n.length && n[i] === b[i]) i++;
+    return i === n.length || i === b.length || i >= 7;
+  });
+}
 function matchPlayer(raw, cls) {
   const list = Object.values(players().map), bare = norm(bareName(raw));
   const al = canon(L.alias[fbKey(bare)]); if (al && getP(al)) return { p: al, how: 'ok' };
-  for (const k of [norm(raw), bare]) { const x = list.find(p => norm(p.name) === k); if (x) return { p: x.id, how: 'ok' }; }
+  for (const k of [norm(raw), bare]) { const x = list.find(p => norm(p.ig) === k) || list.find(p => p.names.includes(k)); if (x) return { p: x.id, how: 'ok' }; }
   // Rosteret bruger korte navne (Abe = Abe Mad): begynder ens og ikke en anden klasse
-  const c = list.filter(p => { const n = norm(p.name); return n.length >= 3 && bare.length >= 3 && (bare.startsWith(n) || n.startsWith(bare)) && (!cls || !p.cls || norm(p.cls) === norm(cls)); });
+  const c = list.filter(p => looksLike(raw, p) && (!cls || !p.cls || norm(p.cls) === norm(cls)));
   return c.length === 1 ? { p: c[0].id, how: 'guess' } : { p: '', how: 'new' };
 }
 const extId = ext => 'x_' + fbKey(ext);
@@ -872,7 +904,7 @@ ACT.impSave = () => {
         const np = { name: bareName(r.raw), cls: Object.keys(CLASSES).find(x => norm(x) === norm(r.cls)) || '', spec: '', team: '' };
         put('players/' + pid, np); L.players[pid] = np; PCACHE = null;
       }
-    } else if (pid && norm(getP(pid).name) !== bare && !L.alias[fbKey(bare)]) put('alias/' + fbKey(bare), pid); // husk navnet til næste gang
+    } else if (pid && !getP(pid).names.includes(bare) && !L.alias[fbKey(bare)]) put('alias/' + fbKey(bare), pid); // husk navnet til næste gang
     const x = imp.items[r.item];
     if (x && x.raid && !getItem(r.item)) { put('items/' + r.item, x); L.items[r.item] = x; }
     const extra = { date: r.date, at: at++, src: imp.source, team: teamForRaid((getItem(r.item) || {}).raid, UI.team, pid) };
@@ -893,8 +925,8 @@ function download(name, text, type) {
 }
 ACT.exportCsv = () => {
   const q = v => { v = String(v ?? ''); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
-  const rows = historyList().map(a => { const p = getP(a.p) || { name: a.pn, cls: a.cls }; return [a.date, teamLabel(a.team), p.name, p.cls, a.name, a.item, a.slot, (RAIDS[a.raid] || {}).name, a.boss, a.type.toUpperCase(), a.note].map(q).join(','); });
-  download(`topform-loot-${today()}.csv`, '\uFEFFdate,team,player,class,item,itemID,slot,raid,boss,type,note\n' + rows.join('\n'), 'text/csv');
+  const rows = historyList().map(a => { const p = getP(a.p) || { name: a.pn, cls: a.cls }; return [a.date, teamLabel(a.team), p.name, p.ig, p.cls, a.name, a.item, a.slot, (RAIDS[a.raid] || {}).name, a.boss, a.type.toUpperCase(), a.note].map(q).join(','); });
+  download(`topform-loot-${today()}.csv`, '\uFEFFdate,team,player,character,class,item,itemID,slot,raid,boss,type,note\n' + rows.join('\n'), 'text/csv');
 };
 ACT.exportJson = () => download(`topform-loot-backup-${today()}.json`, JSON.stringify(L, null, 1), 'application/json');
 ACT.theme = () => {

@@ -10,7 +10,7 @@ const LootRoster = {
     const boxes = o => Object.fromEntries(Object.keys(o || {}).sort().map(k => [k, box(o[k])]));
     const players = Object.fromEntries(Object.keys(S.players || {}).sort().map(id => {
       const p = S.players[id];
-      return [id, { name: p.name || '', cls: p.cls || '', spec: p.spec || '', team20: p.team20 || '', team10: p.team10 || '', team40: !!p.team40, active: p.active !== false }];
+      return [id, { name: p.name || '', discord: p.discord || '', cls: p.cls || '', spec: p.spec || '', team20: p.team20 || '', team10: p.team10 || '', team40: !!p.team40, active: p.active !== false }];
     }));
     const t = (S.settings || {}).teams || {};
     return JSON.stringify({ players, weeks: boxes(S.weeks), forty: { weeks: boxes((S.forty || {}).weeks) }, settings: { teams: { 10: t['10'] || [], 20: t['20'] || [] } } });
