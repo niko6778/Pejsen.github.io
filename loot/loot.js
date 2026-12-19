@@ -239,7 +239,11 @@ function signups(date) {
   return out;
 }
 const isComing = st => st === 'yes' || st === 'late';
-const raidTeam = r => (+r.size > 20 ? '40' : r.team ? `${+r.size > 10 ? 20 : 10}:${r.team}` : '');
+const raidTeam = r => { // alt run-raids har ikke noget hold: se hvem der er med
+  if (+r.size > 20) return '40';
+  const big = +r.size > 10, t = r.team || mostTeam((r.roster || []).map(e => e.p), big ? 'team' : 'team10');
+  return t ? `${big ? 20 : 10}:${t}` : '';
+};
 const rosterRaids = team => weekBoxes().flatMap(w => w.raids || []).filter(r => raidTeam(r) === team);
 const rosterFor = (date, team) => new Set(rosterRaids(team).filter(r => r.date === date || r.cont === date).flatMap(r => (r.roster || []).map(e => canon(e.p))));
 // Raidet følger holdet: det rosteret siger den dag, ellers det der passer til størrelsen
@@ -256,6 +260,8 @@ function nightPeople(date = UI.date, team = UI.team) {
   if (n.peopleSet) { ids = new Set(Object.keys(n.people || {}).map(canon)); from = 'your own list'; }
   else {
     ids = rosterFor(date, team); from = `the ${teamLabel(team)} roster`;
+    const sh = ids.size ? [] : sheets(date).filter(s => s.team === team);
+    if (sh.length) { ids = new Set(sh.flatMap(s => Object.keys(s.people).filter(p => isComing(s.people[p])))); from = `the signup sheet "${sh.map(s => s.title).filter(Boolean).join('" and "') || fmtDay(date)}"`; }
     if (!ids.size) {
       const su = signups(date);
       ids = new Set(Object.keys(su).filter(p => isComing(su[p]) && getP(p) && onTeam(getP(p), team))); from = `${teamLabel(team)} players who signed up`;
@@ -283,8 +289,12 @@ const limitOf = (raid, key) => { const v = (L.settings.limits || {})[fbKey(key)]
 const isExtra = it => +it.q < 4 || ['Quest Item', 'Miscellaneous'].includes(it.kind);
 // Alt fra bossen i aften: drops og det der er importeret eller givet uden om listen
 function bossLoot(boss, date = UI.date, team = UI.team) {
-  const ds = drops(date, team), own = new Set(ds.map(x => 'd_' + x.id));
-  return [...ds, ...awards().filter(a => a.date === date && a.team === team && !own.has(a.id))].map(x => getItem(x.item)).filter(it => it && it.boss === boss);
+  return [...drops(date, team), ...otherGiven(date, team)].map(x => getItem(x.item)).filter(it => it && it.boss === boss);
+}
+// Givet den aften uden om "Dropped loot", fx fra en import
+function otherGiven(date = UI.date, team = UI.team) {
+  const own = new Set(drops(date, team).map(x => 'd_' + x.id));
+  return awards().filter(a => a.date === date && a.team === team && !own.has(a.id));
 }
 const bossCount = boss => bossLoot(boss).filter(it => !isExtra(it)).length;
 const hasLimit = (raid, boss) => !!RAIDS[raid] && RAIDS[raid].bosses.includes(boss);
@@ -296,22 +306,91 @@ function fullText(it) {
     return bossLoot(it.boss).filter(x => x.id === it.id).length >= max ? `${it.name} only drops ${max === 1 ? 'once' : max + ' times'} per kill` : '';
   }
   const max = limitOf(it.raid, it.boss);
-  return bossCount(it.boss) >= max ? `${it.boss} only drops ${plural(max, 'item')} per kill` : '';
+  if (bossCount(it.boss) < max) return '';
+  const other = otherGiven().filter(a => (getItem(a.item) || {}).boss === it.boss);
+  return `${it.boss} only drops ${plural(max, 'item')} per kill${other.length ? `, and ${other.map(a => `${a.name || (getItem(a.item) || {}).name} (${winner(a)})`).join(' and ')} ${other.length > 1 ? 'are' : 'is'} already given` : ''}`;
 }
 function limitTag(raid, boss) {
   if (UI.tab !== 'raid' || !hasLimit(raid, boss)) return '';
   const n = bossCount(boss), max = limitOf(raid, boss);
   return `<span class="pill ${n > max ? 'bad' : n === max ? 'ok' : ''}" title="Epics marked as dropped, out of what the boss drops per kill">${n}/${max} dropped${n > max ? ' – too many' : ''}</span>`;
 }
-// Holdets raid-datoer: fra rosteret og fra det der allerede er gemt
-function teamDates(team) {
-  const s = new Set(rosterRaids(team).filter(r => (r.roster || []).length || rosterDays(r.date).some(d => (d.signups || []).length)).flatMap(r => [r.date, r.cont]));
-  for (const a of awards()) if (a.team === team) s.add(a.date);
-  for (const k in L.nights) if (k.slice(11) === fbKey(team)) s.add(k.slice(0, 10));
-  return [...s].filter(d => d && d <= today()).sort();
+// ----- Raid-aftener ud fra signup sheets -----
+// Hvilket hold hører en lille flok til? Det hold, de fleste af dem er på.
+function mostTeam(pids, key) {
+  const n = {};
+  for (const id of pids) { const t = (getP(id) || {})[key]; if (t) n[t] = (n[t] || 0) + 1; }
+  return Object.keys(n).sort((a, b) => n[b] - n[a])[0] || '';
 }
-const raidDates = () => [...new Set([today(), UI.date, ...teamDates(UI.team)])].sort().reverse();
-const defaultDate = () => teamDates(UI.team).pop() || today(); // i dag hvis holdet raider, ellers dets sidste raid
+// Alt run (søndag) har ét signup sheet pr. 10-mands hold: { team, title, people: { pid: status } }
+function sheets(date) {
+  const out = [], fetched = (L.signups[date] || {}).events || {};
+  for (const d of Object.values((R.forty || {}).weeks || {}).flatMap(w => w.days || []).filter(x => x.date === date)) {
+    const evs = (d.events || []).filter(e => e.signups && e.signups.length);
+    for (const e of evs.length ? evs : [d]) {
+      const own = typeof fetched[e.id] === 'object' ? fetched[e.id] : Object.fromEntries((e.signups || []).map(s => [s.p, s.st]));
+      const people = Object.fromEntries(Object.entries(own).map(([p, st]) => [canon(p), st]));
+      for (const [p, st] of Object.entries(d.overrides || {})) if (canon(p) in people) people[canon(p)] = st;
+      const coming = Object.keys(people).filter(p => isComing(people[p])); if (!coming.length) continue;
+      const big = evs.length && coming.length > 15, t = mostTeam(coming, big ? 'team' : 'team10');
+      if (t) out.push({ team: (big ? '20:' : '10:') + t, title: e.title || '', people });
+    }
+  }
+  return out;
+}
+// Alle raid-aftener: dato → de hold der raider. Fra signup sheets, rosteret og det loot der allerede er gemt.
+let NCACHE = { of: null, map: {} };
+function nights() {
+  const of = players(); if (NCACHE.of === of) return NCACHE.map;
+  const map = {}, add = (d, t) => { if (d && t) (map[d] = map[d] || new Set()).add(t); };
+  const signed = new Set(weekBoxes().flatMap(w => w.days || []).filter(d => d.eventId || (d.signups || []).length).map(d => d.date).concat(Object.keys(L.signups)));
+  const alt = new Set(Object.values((R.forty || {}).weeks || {}).flatMap(w => w.days || []).map(d => d.date));
+  for (const d of alt) for (const s of sheets(d)) add(d, s.team);
+  for (const w of Object.values(R.weeks)) {
+    // Torsdag og mandag: begge 20-mands hold
+    for (const d of w.days || []) if (signed.has(d.date)) teamNames('20').forEach(t => add(d.date, '20:' + t));
+    const own10 = new Set((w.raids || []).flatMap(r => [r.date]).filter(Boolean)), altTeams = new Set([...alt].filter(d => [...own10].some(x => Math.abs(new Date(x) - new Date(d)) < 4 * 864e5)).flatMap(d => sheets(d).map(s => s.team)));
+    for (const r of w.raids || []) {
+      const t = raidTeam(r), full = (r.roster || []).length;
+      for (const d of [r.date, r.cont]) if (d && (full || signed.has(d))) if (!t.startsWith('10:') || full || !altTeams.has(t)) add(d, t);
+    }
+  }
+  for (const a of awards()) add(a.date, a.team);
+  for (const k in L.nights) { const t = allTeams().find(x => fbKey(x) === k.slice(11)); if (Object.keys(L.nights[k] || {}).length) add(k.slice(0, 10), t); }
+  const on = teamList();
+  for (const d in map) { map[d] = on.filter(t => map[d].has(t)); if (!map[d].length) delete map[d]; }
+  NCACHE = { of, map };
+  return map;
+}
+const teamDates = team => Object.keys(nights()).filter(d => nights()[d].includes(team)).sort();
+const addDays = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return isoDate(d); };
+// En raid-aften vises på dagen og dagen efter. Fra dag 2 vises næste raid, hvis der er signups til det.
+function currentDate(dates) {
+  const now = today(), past = dates.filter(d => d <= now).pop();
+  return past && now < addDays(past, 2) ? past : dates.find(d => d > now) || past || now;
+}
+const defaultDate = () => currentDate(teamDates(UI.team));
+// Når siden åbnes: den aktuelle raid-aften, og et hold der raider den aften (helst et der hører til det valgte)
+function autoNight() {
+  UI.auto = today(); UI.date = currentDate(Object.keys(nights()).sort());
+  autoTeam(nights()[UI.date] || [], UI.team); UI.allTeams = false;
+}
+function autoTeam(on, cur) {
+  const side = k => { const [c, t] = k.split(':'); return c === '10' ? teamParent(t) : t || ''; };
+  if (on.length && !on.includes(cur)) UI.team = on.find(t => t !== '40' && side(t) === side(cur)) || on[0];
+}
+// Ugevælger: én uge ad gangen fra reset til reset (onsdag, som på rosteret), med ugens raid-dage som knapper
+const resetOf = date => { const d = new Date(date + 'T12:00'), r = R.settings.resetDay ?? 3; d.setDate(d.getDate() - ((d.getDay() - r + 7) % 7)); return isoDate(d); };
+const weekNights = wk => Object.keys(nights()).filter(d => resetOf(d) === wk).sort();
+function weekBar() {
+  const wk = resetOf(UI.date), weeks = [...new Set([...Object.keys(nights()), today()].map(resetOf))].sort(), prev = weeks.filter(w => w < wk).pop(), next = weeks.find(w => w > wk);
+  const days = [...new Set([...weekNights(wk), UI.date])].sort(), now = resetOf(today());
+  const arrow = (w, s, l) => `<button class="btn" data-act="week" data-w="${w || ''}" ${w ? '' : 'disabled'} title="${l}" aria-label="${l}">${s}</button>`;
+  const short = d => fmtDay(d).replace(/ \w+$/, ''), names = d => (nights()[d] || []).map(teamLabel).join(', ') || 'No raid this day';
+  return `<div class="day">${arrow(prev, '‹', 'Previous reset')}<span class="wk"><b>${wk === now ? 'This reset' : wk === resetOf(addDays(now, -1)) ? 'Last reset' : wk === resetOf(addDays(now, 7)) ? 'Next reset' : 'Reset'}</b><span class="small muted">${fmtDay(wk)} – ${fmtDay(addDays(wk, 6))}</span></span>${arrow(next, '›', 'Next reset')}
+    <div class="seg">${days.map(d => `<button class="${d === UI.date ? 'active' : ''}" data-act="night" data-d="${d}" title="${esc(names(d))}">${d === today() ? 'Today · ' : ''}${short(d)}</button>`).join('')}</div>
+    <input type="date" data-chg="date" value="${esc(UI.date)}" aria-label="Go to a date" title="Go to a date"></div>`;
+}
 
 // ----- Onyxia: fair deling mellem 20-mands holdene -----
 // Hver epic har sin egen tæller pr. hold. De tre tier-hjelme har én fælles. Kun main spec tæller.
@@ -417,7 +496,7 @@ const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 // ---------- 6. Visninger ----------
 const UI = {
   tab: location.hash.slice(1) || 'raid', team: '20:A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
-  dlg: null, imp: null, farm: '', farmList: 't1', farmBis: false, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+  dlg: null, imp: null, farm: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
 if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
@@ -436,7 +515,9 @@ const typeLine = it => [it.slot !== 'Other' ? it.slot : '', it.kind, it.ilvl ? '
 
 function teamBar(extra = '', all = false) {
   const isAll = all && UI.scope === 'all';
-  return `<div class="row teambar"><div class="teams">${['20', '40', '10'].map(cat => [cat, teamList().filter(t => t.split(':')[0] === cat)]).filter(x => x[1].length).map(([cat, l]) => `<span class="tg"><span class="tg-l">${cat}-man</span>${l.map(t => `<button class="${UI.team === t && !isAll ? 'active' : ''}" data-act="team" data-t="${esc(t)}" title="${esc(teamLabel(t))}">${esc(t.split(':')[1] || 'Onyxia')}</button>`).join('')}</span>`).join('')}${all ? `<span class="tg"><button class="${isAll ? 'active' : ''}" data-act="team" data-t="">All</button></span>` : ''}</div>${extra}</div>`;
+  // Raid night viser kun de hold, der raider den dag. Resten kommer frem med "…"
+  const on = UI.tab === 'raid' && !UI.allTeams && nights()[UI.date], teams = on ? teamList().filter(t => on.includes(t) || t === UI.team) : teamList();
+  return `<div class="row teambar"><div class="teams">${['20', '40', '10'].map(cat => [cat, teams.filter(t => t.split(':')[0] === cat)]).filter(x => x[1].length).map(([cat, l]) => `<span class="tg"><span class="tg-l">${cat}-man</span>${l.map(t => `<button class="${UI.team === t && !isAll ? 'active' : ''}" data-act="team" data-t="${esc(t)}" title="${esc(teamLabel(t))}">${esc(t.split(':')[1] || 'Onyxia')}</button>`).join('')}</span>`).join('')}${all ? `<span class="tg"><button class="${isAll ? 'active' : ''}" data-act="team" data-t="">All</button></span>` : ''}${on && teams.length < teamList().length ? '<button data-act="allTeams" title="Show the teams that do not raid this day" aria-label="Show all teams">…</button>' : ''}</div>${extra}</div>`;
 }
 const raidSeg = () => `<div class="seg">${Object.entries(RAIDS).map(([k, r]) => `<button class="${UI.raid === k ? 'active' : ''}" data-act="raid" data-r="${k}">${esc(r.name)}</button>`).join('')}</div>`;
 
@@ -491,14 +572,15 @@ function viewRaid() {
   const items = filterItems(), people = nightPeople(), su = signups(UI.date), st = playerStats();
   const ds = drops(), left = ds.filter(x => !x.given).length, cnt = {};
   for (const x of ds) cnt[x.item] = (cnt[x.item] || 0) + 1;
-  const card = it => itemCard(it, 'drop', '', cnt[it.id], cnt[it.id], bisLine(bisPlayers(it.id, people.ids, st)), 'Dropped', fullText(it));
+  const other = otherGiven(), got = {};
+  for (const a of other) (got[a.item] = got[a.item] || []).push(a);
+  const card = it => itemCard(it, 'drop', got[it.id] ? 'Given to ' + got[it.id].map(winner).join(', ') : '', (cnt[it.id] || 0) + (got[it.id] || []).length, cnt[it.id] || got[it.id], bisLine(bisPlayers(it.id, people.ids, st)), 'Dropped', fullText(it));
   const distBtn = `<button class="btn primary dist-btn" data-act="distribute">Distribute loot${left ? ` (${left})` : ''}</button>`;
   const dropRow = id => {
     const it = getItem(id) || {};
     return `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: +id }, false)}<span class="small muted">${esc([it.slot, it.boss].filter(Boolean).join(' · '))}</span></span><span class="stepper"><button data-act="undrop" data-id="${id}" aria-label="One less">−</button><b>${cnt[id]}</b><button data-act="drop" data-id="${id}" aria-label="One more" ${it.id && fullText(it) ? `class="off" title="${esc(fullText(it))}"` : ''}>＋</button></span></div>`;
   };
-  return teamBar(`<input type="date" data-chg="date" value="${esc(UI.date)}" aria-label="Raid date">
-      <select data-chg="date" aria-label="Raid nights">${raidDates().map(d => opt(d, fmtDay(d) + (d === today() ? ' (today)' : ''), UI.date)).join('')}</select>`)
+  return weekBar() + teamBar()
     + `<div class="card"><div class="row"><h3>${esc(raid.name)}</h3><span class="pill ${killed.size ? 'ok' : ''}">${killed.size}/${bosses.length} killed</span><span class="spacer"></span>
         <div class="seg"><button class="${!UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="">All bosses</button><button class="${UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="1">Killed only</button></div></div>
       <div class="bosses">${bosses.map(b => `<div class="boss ${killed.has(b) ? 'dead' : ''} ${UI.boss === b ? 'sel' : ''}"><button class="kill" data-act="kill" data-b="${esc(b)}" title="${killed.has(b) ? 'Killed – click to undo' : 'Mark as killed'}" aria-label="${esc(b)} killed" aria-pressed="${killed.has(b)}">✓</button><button class="nm" data-act="boss" data-b="${esc(b)}" title="Show only loot from ${esc(b)}">${esc(b)}</button></div>`).join('')}</div></div>
@@ -506,6 +588,7 @@ function viewRaid() {
     <div>
       <div class="card side-top"><div class="row"><h3>Dropped loot</h3><span class="spacer"></span>${ds.length ? `<span class="pill ${left ? 'warn' : 'ok'}">${ds.length - left}/${ds.length} handed out</span>` : ''}</div>
         <div class="drop-list">${[...new Set(ds.map(x => x.item))].map(dropRow).join('') || '<p class="muted" style="margin:8px 0 0">Click the items that drop. Click twice if two drop, and right-click to take one away.</p>'}</div>
+        ${other.length ? `<details class="other" ${UI.otherOpen ? 'open' : ''}><summary><b>Already given</b> <span class="muted">${other.length} from an import – these count as dropped. ✕ removes one.</span></summary>${other.map(awardRow).join('')}</details>` : ''}
         ${distBtn}</div>
       <div class="card"><div class="row"><h3>In the raid</h3><span class="muted">${people.ids.length}</span><span class="spacer"></span><button class="btn small" data-act="addPlayer">＋ Add player</button></div>
         <p class="small muted" style="margin:6px 0 0">${people.from ? `From ${esc(people.from)}.` : 'No roster or signups found for this date.'} <button class="link" data-act="pickPeople">Choose who is in</button> · <button class="link" data-act="refreshSignups">${UI.busy ? 'Fetching…' : 'Fetch signups'}</button></p>
@@ -812,6 +895,18 @@ const DIALOGS = {
 // ---------- 8. Handlinger ----------
 const ACT = {};
 const go = () => { saveUI(); render(); };
+// Ny uge: den aktuelle raid-aften i denne uge, ellers holdets første raid den uge
+ACT.week = d => {
+  const l = weekNights(d.w), mine = l.filter(x => nights()[x].includes(UI.team));
+  ACT.night({ d: d.w === resetOf(today()) ? (l.length ? currentDate(l) : today()) : mine[0] || l[0] || d.w });
+};
+ACT.allTeams = () => { UI.allTeams = true; render(); };
+ACT.night = d => {
+  UI.auto = ''; UI.allTeams = false; UI.date = d.d; UI.boss = '';
+  const on = nights()[UI.date] || [];
+  autoTeam(on, UI.team);
+  go();
+};
 ACT.farmList = d => { UI.farmList = d.v; go(); };
 ACT.farmGo = d => { UI.farm = 'p:' + d.p; closeDlg(); UI.dlg = null; ACT.tab({ tab: 'farm' }); };
 ACT.farmBis = d => { UI.farmBis = !!d.v; go(); };
@@ -822,17 +917,18 @@ ACT.team = d => {
   if (!d.t) UI.scope = 'all';
   else {
     UI.scope = 'team'; UI.boss = '';
-    if (d.t !== UI.team) { UI.team = d.t; if (!teamDates(d.t).includes(UI.date)) UI.date = defaultDate(); }
+    if (d.t !== UI.team) { UI.auto = ''; UI.team = d.t; if (UI.tab !== 'raid' && !teamDates(d.t).includes(UI.date)) UI.date = defaultDate(); }
   }
   go();
 };
 ACT.drop = d => {
   const it = getItem(d.id), full = it && fullText(it);
-  if (full) return toast(`${full}. Take one away first${canSettings() ? ', or change the number under Settings' : ''}.`);
+  if (full) return toast(`${full}. Remove one under ${otherGiven().some(a => (getItem(a.item) || {}).boss === it.boss) ? '"Already given"' : 'Dropped loot'} first${canSettings() ? ', or change the number under Settings' : ''}.`);
   if (it) write({ [`nights/${nightKey()}/drops/${uid()}`]: { item: it.id, at: Date.now(), by: CLOUD.user ? CLOUD.user.email : '' } });
 };
 ACT.undrop = d => {
   const x = drops().filter(y => y.item === +d.id && !y.given).pop();
+  if (!x && otherGiven().some(a => a.item === +d.id)) { UI.otherOpen = true; render(); return toast('This one is already given. Remove it with ✕ under "Already given".'); }
   if (!x) return drops().some(y => y.item === +d.id) ? toast('Already handed out. Change it under Distribute loot.') : undefined;
   write({ [`nights/${nightKey()}/drops/${x.id}`]: null });
 };
@@ -938,12 +1034,13 @@ async function fetchSignups(ids, date) {
     if (!res.ok) throw new Error(`Raid-Helper answered ${res.status}`);
     const j = await res.json(), list = j.signUps || j.signups;
     if (!Array.isArray(list)) throw new Error('there are no signups in that event');
-    events[id] = true;
+    const own = events[id] = {};
     for (const x of list) {
       const pid = String(x.userId ?? x.userid ?? ''); if (!/^\d+$/.test(pid)) continue;
       const raw = String(x.specName ?? x.spec ?? ''); let cls = String(x.className ?? x.class ?? '');
       const st = rank.slice(1).includes(cls.toLowerCase()) ? cls.toLowerCase() : 'yes';
       if (!CLASSES[cls]) cls = SPEC_CLASS[raw] || '';
+      own[pid] = st;
       if (!people[pid] || rank.indexOf(st) < rank.indexOf(people[pid])) people[pid] = st;
       if (R.players[pid] || L.players[pid]) continue;
       // Ukendt spiller: "Jonas | Karakter" → "Karakter", som på rosteret
@@ -1103,7 +1200,7 @@ ACT.theme = () => {
 const setH = k => v => { UI.h[k] = v; render(); };
 const CHG = {
   farm: v => { UI.farm = v; go(); },
-  date: v => { if (v) { UI.date = v; render(); } },
+  date: v => { if (v) ACT.night({ d: v }); },
   slot: v => { UI.slot = v; render(); }, kind: v => { UI.kind = v; render(); }, bis: v => { UI.bis = v; render(); }, boss: v => { UI.boss = v; render(); },
   'h.raid': v => { UI.h.boss = ''; setH('raid')(v); }, 'h.boss': setH('boss'), 'h.slot': setH('slot'), 'h.type': setH('type'),
   impOn: (v, d, el) => { UI.imp.rows[d.i].on = el.checked; render(); },
@@ -1142,6 +1239,7 @@ document.addEventListener('input', e => {
   if (k === 'h.q') UI.h.q = v; else UI.q = v;
   render();
 });
+document.addEventListener('toggle', e => { if (e.target.classList.contains('other')) UI.otherOpen = e.target.open; }, true); // bliver åben, når siden tegnes igen
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && UI.dlg) closeDlg();
   if (e.key === 'Enter' && e.target.id === 'np-name') ACT.savePlayer();
@@ -1212,7 +1310,7 @@ function startCloud() {
     if (!user) return;
     const gotRoster = v => {
       if (v && v.json) { try { setRoster(JSON.parse(v.json)); } catch (e) { /* behold den gamle */ } }
-      if (first) { first = false; if (!teamList().includes(UI.team)) UI.team = teamList()[0]; UI.date = defaultDate(); }
+      if (first) { first = false; if (!teamList().includes(UI.team)) UI.team = teamList()[0]; autoNight(); }
       remoteRender();
     };
     const denied = err => {
@@ -1252,6 +1350,8 @@ function startCloud() {
 
 try { document.documentElement.dataset.theme = localStorage.getItem('raidroster.theme') || 'dark'; } catch (e) { /* ignorer */ }
 readLocal();
-UI.date = defaultDate();
+autoNight();
+// Står siden åben til en anden dag, skifter den selv til den aktuelle raid-aften
+document.addEventListener('visibilitychange', () => { if (!document.hidden && UI.auto && UI.auto !== today() && !UI.dlg) { autoNight(); render(); } });
 render(); setStatus(); renderGate();
 if (!OFFLINE) startCloud();

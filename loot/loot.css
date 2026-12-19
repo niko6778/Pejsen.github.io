@@ -215,3 +215,13 @@ a.item.full:not(.given) { opacity: .45; }
 .farm .have { opacity: .65; }
 .farm details { margin-top: 8px; } .farm summary { cursor: pointer; padding: 4px 0; }
 #farm-who { max-width: 100%; }
+
+/* Ugevælger */
+.day { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.wk { display: inline-flex; flex-direction: column; align-items: center; min-width: 158px; line-height: 1.3; }
+.day .btn { padding: 6px 13px; font-size: 18px; line-height: 1.2; }
+.day b { font-size: 14px; }
+.day .seg button.active { background: var(--accent); color: var(--accent-text); }
+.day .seg { margin-left: 6px; }
+@media (max-width: 720px) { .wk { flex: 1; } .day .seg { margin-left: 0; flex: 1 1 100%; } .day .seg button { flex: 1; padding: 9px 6px; } .day input[type=date] { flex: 1; } }
+.other { margin-top: 12px; } .other summary { cursor: pointer; font-size: 12.5px; }

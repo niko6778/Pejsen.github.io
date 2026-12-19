@@ -4,7 +4,7 @@ const LootRoster = {
   last: '',
   copy(S) {
     const box = w => ({
-      days: (w.days || []).map(d => ({ date: d.date || '', eventId: String(d.eventId || ''), events: (d.events || []).map(e => ({ id: String(e.id || '') })), signups: (d.signups || []).map(s => ({ p: s.p, st: s.st })), overrides: d.overrides || {} })),
+      days: (w.days || []).map(d => ({ date: d.date || '', eventId: String(d.eventId || ''), events: (d.events || []).map(e => ({ id: String(e.id || ''), title: e.title || '', signups: (e.signups || []).map(s => ({ p: s.p, st: s.st })) })), signups: (d.signups || []).map(s => ({ p: s.p, st: s.st })), overrides: d.overrides || {} })),
       raids: (w.raids || []).map(r => ({ date: r.date || '', cont: r.cont || '', team: r.team || '', size: r.size || 0, type: r.type || '', roster: (r.roster || []).map(e => ({ p: e.p })) })),
     });
     const boxes = o => Object.fromEntries(Object.keys(o || {}).sort().map(k => [k, box(o[k])]));
@@ -13,7 +13,7 @@ const LootRoster = {
       return [id, { name: p.name || '', discord: p.discord || '', cls: p.cls || '', spec: p.spec || '', team20: p.team20 || '', team10: p.team10 || '', team40: !!p.team40, active: p.active !== false }];
     }));
     const t = (S.settings || {}).teams || {};
-    return JSON.stringify({ players, weeks: boxes(S.weeks), forty: { weeks: boxes((S.forty || {}).weeks) }, settings: { teams: { 10: t['10'] || [], 20: t['20'] || [] } } });
+    return JSON.stringify({ players, weeks: boxes(S.weeks), forty: { weeks: boxes((S.forty || {}).weeks) }, settings: { resetDay: (S.settings || {}).resetDay ?? 3, teams: { 10: t['10'] || [], 20: t['20'] || [] } } });
   },
   // Kun officerer må skrive. Fejler stille, hvis Firebase-reglerne ikke er sat endnu.
   async push(S) {
