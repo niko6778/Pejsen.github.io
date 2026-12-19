@@ -41,7 +41,7 @@ const RAIDS = {
   barrow: { name: 'Barrow Deeps', size: 10, bosses: ['Chillhowl', 'Elder Tangleclaw', 'Khalith the Dreadspinner', 'Well of Sorrow', 'Amethrax', "Del'lynar Songwood", 'Ravus and Darlissa', 'Sonya Darkhallow', 'Umbrinoth'] },
   ony: { name: "Onyxia's Lair", size: 40, bosses: ['Onyxia'] },
 };
-const NON_BOSS = ['Shared', 'Raid Trash']; // altid med, når der kun vises nakkede bosser
+const NON_BOSS = ['Shared', 'Raid Trash', 'Unknown boss']; // altid med, når der kun vises nakkede bosser
 const TYPES = { ms: 'Main spec', os: 'Off-spec', de: 'Disenchant / bank' };
 const ITEM_ALIAS = { 18422: 18423 }; // Garguls TMB-eksport skriver 18422 for Head of Onyxia
 
@@ -266,16 +266,37 @@ function fitOf(it, p) {
   if (it.fit.length && want && !want.some(w => it.fit.includes(w))) lvl = 1;
   return lvl;
 }
+const bisGroup = b => (!wants(b) ? 2 : b.worn ? 0 : 1); // BiS, så top 5, så resten
 function suggestions(it, pids) {
   const st = playerStats();
   return pids.map(getP).filter(Boolean)
-    .map(p => { const s = st[p.id] || NO_STATS; return { p, s, fit: fitOf(it, p), has: !!s.items[it.id] }; })
-    .sort((a, b) => a.fit - b.fit || a.has - b.has || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
+    // Står itemet på spillerens top 5, passer det, også selvom det fx er leather til en warrior
+    .map(p => { const s = st[p.id] || NO_STATS, bis = bisFor(it.id, p); return { p, s, bis, fit: wants(bis) ? 0 : fitOf(it, p), has: !!s.items[it.id] }; })
+    .sort((a, b) => a.fit - b.fit || a.has - b.has || bisGroup(a.bis) - bisGroup(b.bis) || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
 }
+
+// ----- BiS (bis-data.js, fra wowtbc.gg) -----
+// Roster-spec → spec i BiS-listen. Dreamstate er en healer og bruger Restoration-listen.
+const BIS_NO = Object.fromEntries(BIS_SPECS.map(([c, s], i) => [c + ':' + s, i]));
+BIS_NO['Druid:Dreamstate'] = BIS_NO['Druid:Restoration'];
+const bisNo = p => BIS_NO[p.cls + ':' + p.spec];
+const bisList = id => (BIS[id] || []).map(([spec, rank, worn]) => ({ spec, rank, worn: !!worn }));
+const bisFor = (id, p) => { const n = bisNo(p); return n === undefined ? null : bisList(id).find(b => b.spec === n) || null; };
+const BIS_TOP = 5; // så mange placeringer vises på items
+const wants = b => b && (b.worn || b.rank <= BIS_TOP);
+const bisScore = b => (!b ? 99 : b.worn ? 0 : b.rank);
+// Spillere der har itemet på deres top 5 og ikke har fået det endnu. Bedste placering først.
+function bisPlayers(id, pids, st) {
+  if (!BIS[id]) return [];
+  return pids.map(getP).filter(p => p && !(st[p.id] || NO_STATS).items[id]).map(p => ({ p, b: bisFor(id, p) })).filter(x => wants(x.b))
+    .sort((a, b) => bisScore(a.b) - bisScore(b.b) || a.p.name.localeCompare(b.p.name));
+}
+const bisTag = b => `<span class="bis ${b.worn ? 'top' : ''}" title="${b.worn ? 'In the best-in-slot set' : `Number ${b.rank} in its slot`}">${b.worn ? 'BiS' : '#' + b.rank}</span>`;
+const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 
 // ---------- 6. Visninger ----------
 const UI = {
-  tab: location.hash.slice(1) || 'raid', team: 'A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', q: '',
+  tab: location.hash.slice(1) || 'raid', team: 'A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
   dlg: null, imp: null, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
@@ -297,8 +318,13 @@ function teamBar(extra = '', all = false) {
 }
 const raidSeg = () => `<div class="seg">${Object.entries(RAIDS).map(([k, r]) => `<button class="${UI.raid === k ? 'active' : ''}" data-act="raid" data-r="${k}">${esc(r.name)}</button>`).join('')}</div>`;
 
+// Hvem BiS vises for: aftenens raid på Raid night, ellers hele holdet (eller alle)
+function bisWho() {
+  if (UI.tab === 'raid') return nightPeople().ids;
+  return Object.values(players().map).filter(p => p.active && (UI.scope === 'all' || p.team === UI.team)).map(p => p.id);
+}
 function filterItems(ignoreKilled) {
-  const q = norm(UI.q);
+  const q = norm(UI.q), who = UI.bis === 'any' ? bisWho() : [], st = who.length ? playerStats() : {};
   return allItems().filter(it => {
     if (q) { if (!norm(it.name).includes(q) && !norm(it.boss).includes(q)) return false; } // søgning leder i alle raids
     else {
@@ -307,6 +333,7 @@ function filterItems(ignoreKilled) {
       else if (!ignoreKilled && UI.killedOnly && !NON_BOSS.includes(it.boss) && !isKilled(it.boss)) return false;
     }
     if (UI.slot && it.slot !== UI.slot) return false;
+    if (UI.bis && !(UI.bis === 'any' ? who.length && bisPlayers(it.id, who, st).length : bisList(it.id).some(b => b.spec === +UI.bis && wants(b)))) return false;
     return !UI.kind || it.kind === (UI.kind === 'token' ? 'Tier token' : UI.kind);
   });
 }
@@ -314,6 +341,7 @@ const itemFilters = () => `<div class="row filters">
     <input type="text" id="q" data-inp="q" value="${esc(UI.q)}" placeholder="Search item or boss in all raids…" autocomplete="off">
     <select data-chg="slot" aria-label="Slot"><option value="">All slots</option>${SLOTS.map(s => opt(s, s, UI.slot)).join('')}</select>
     <select data-chg="kind" aria-label="Type"><option value="">All types</option>${ARMOR.map(s => opt(s, s, UI.kind)).join('')}${opt('token', 'Tier tokens', UI.kind)}</select>
+    <select data-chg="bis" aria-label="Best in slot"><option value="">BiS: off</option>${opt('any', UI.tab === 'raid' ? 'BiS for someone in the raid' : 'BiS for someone here', UI.bis)}${Object.keys(CLASSES).map(c => `<optgroup label="${c}">${BIS_SPECS.map((s, i) => (s[0] === c ? opt(i, `${s[1]} ${c}`, UI.bis) : '')).join('')}</optgroup>`).join('')}</select>
   </div>`;
 function itemGroups(items, perItem) {
   const g = {}, raidNo = Object.keys(RAIDS);
@@ -326,16 +354,21 @@ function itemGroups(items, perItem) {
       return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span></div><div class="items">${list.map(perItem).join('')}</div>`;
     }).join('');
 }
-// Ét item i listen. sub = ekstra linje (hvem har fået det), n = antal gange givet
-const itemCard = (it, act, sub, n, on) => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${sub ? `<span class="small">${esc(sub)}</span>` : ''}</span>${n ? `<span class="cnt" title="Given ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
+// Linjen på et item: spillere der har det som BiS eller top 5
+function bisLine(list) {
+  if (!list.length) return '';
+  return `<span class="small bis-line">${list.slice(0, 4).map(x => `<span>${bisTag(x.b)} <span class="pl" style="${clsVar(x.p.cls)}">${esc(x.p.name)}</span></span>`).join('')}${list.length > 4 ? `<span class="muted">+${list.length - 4}</span>` : ''}</span>`;
+}
+// Ét item i listen. sub = ekstra linje (hvem har fået det), n = antal gange givet, bis = hvem der vil have det
+const itemCard = (it, act, sub, n, on, bis = '') => `<a class="item ${on ? 'given' : ''}" href="${wh(it.id)}" data-act="${act}" data-id="${it.id}">${img(it.icon)}<span class="it-t"><b class="q${+it.q}">${esc(it.name)}</b><span class="small muted">${esc(typeLine(it))}${it.classes.length ? ' · ' + esc(it.classes.join(', ')) : ''}</span>${sub ? `<span class="small">${esc(sub)}</span>` : ''}${bis}</span>${n ? `<span class="cnt" title="Given ${plural(n, 'time')}">${n}×</span>` : ''}</a>`;
 const winner = a => (a.p ? (getP(a.p) || { name: a.pn }).name : 'Disenchanted');
 
 function viewRaid() {
   const aw = awards().filter(a => a.team === UI.team), night = aw.filter(a => a.date === UI.date);
   const total = {}; for (const a of aw) total[a.item] = (total[a.item] || 0) + 1;
   const bosses = RAIDS[UI.raid].bosses, killed = new Set(bosses.filter(b => isKilled(b)));
-  const items = filterItems(), people = nightPeople(), su = signups(UI.date);
-  const card = it => { const now = night.filter(a => a.item === it.id); return itemCard(it, 'openItem', now.length ? '→ ' + now.map(winner).join(', ') : '', total[it.id], now.length); };
+  const items = filterItems(), people = nightPeople(), su = signups(UI.date), st = playerStats();
+  const card = it => { const now = night.filter(a => a.item === it.id); return itemCard(it, 'openItem', now.length ? '→ ' + now.map(winner).join(', ') : '', total[it.id], now.length, bisLine(bisPlayers(it.id, people.ids, st))); };
   return teamBar(`<input type="date" data-chg="date" value="${esc(UI.date)}" aria-label="Raid date">
       <select data-chg="date" aria-label="Raid nights">${raidDates().map(d => opt(d, fmtDay(d) + (d === today() ? ' (today)' : ''), UI.date)).join('')}</select>
       <span class="spacer"></span><span class="pill ${night.length ? 'ok' : ''}">${plural(night.length, 'item')} given this night</span>`)
@@ -396,9 +429,9 @@ function viewHistory() {
 }
 
 function viewTable() {
-  const by = {};
+  const by = {}, who = bisWho(), st = playerStats();
   for (const a of awards()) if (UI.scope === 'all' || a.team === UI.team) (by[a.item] = by[a.item] || []).push(a);
-  const card = it => { const l = by[it.id] || []; return itemCard(it, 'itemInfo', [...new Set(l.map(winner))].join(', '), l.length, l.length); };
+  const card = it => { const l = by[it.id] || []; return itemCard(it, 'itemInfo', [...new Set(l.map(winner))].join(', '), l.length, l.length, bisLine(bisPlayers(it.id, who, st))); };
   return teamBar('<span class="spacer"></span><button class="btn" data-act="addItem">＋ Add item</button>', true)
     + `<div class="card"><div class="row" style="margin-bottom:12px">${raidSeg()}<select data-chg="boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[UI.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, UI.boss)).join('')}</select></div>${itemFilters()}
     ${itemGroups(filterItems(true), card) || '<div class="empty">No items match the filters.</div>'}</div>`;
@@ -459,30 +492,43 @@ const closeBtn = '<button class="icon-btn" data-act="close" aria-label="Close">�
 const itemHead = it => `<div class="row" style="flex-wrap:nowrap">${img(it.icon)}<span class="it-t wrap"><a class="q${+it.q}" href="${wh(it.id)}" target="_blank" rel="noopener" style="font-size:16px;font-weight:700;text-decoration:none">${esc(it.name)}</a><span class="small muted">${esc(typeLine(it))} · drops from <b class="inl">${esc(it.boss || 'unknown')}</b>${RAIDS[it.raid] ? ` (${esc(RAIDS[it.raid].name)})` : ''}</span></span>${closeBtn}</div>`;
 const specOpts = cur => '<option value="">Class / spec…</option>' + Object.entries(CLASSES).map(([c, s]) => `<optgroup label="${c}">${Object.keys(s).map(x => opt(c + ':' + x, `${c} – ${x}`, cur)).join('')}</optgroup>`).join('');
 const teamOpts = cur => teamList().map(t => opt(t, 'Team ' + t, cur)).join('');
+// Alle specs der har itemet i top 5
+function bisSpecs(it) {
+  const l = bisList(it.id).filter(wants).sort((a, b) => bisScore(a) - bisScore(b) || a.rank - b.rank);
+  return l.length ? `<div class="pills" style="margin-top:12px">${l.map(b => `<a class="pill" href="https://wowtbc.gg/warcraftforever/bis-list/${BIS_SPECS[b.spec][2]}/" target="_blank" rel="noopener" style="text-decoration:none">${bisTag(b)} <span class="pl" style="${clsVar(BIS_SPECS[b.spec][0])}">${esc(bisSpecName(b.spec))}</span></a>`).join('')}</div><p class="small muted" style="margin:6px 0 0">BiS from <a href="https://wowtbc.gg/warcraftforever/bis-list/" target="_blank" rel="noopener">wowtbc.gg</a>, read ${fmtDay(BIS_DATE)}. #2 = second best in its slot.</p>` : '';
+}
+// Spillerens egen liste: top 5-items fra raid, slot for slot, med flueben ved dem de har fået
+function bisWishes(p, s) {
+  const n = bisNo(p); if (n === undefined) return '<p class="muted">No BiS list: the class or spec is missing, or wowtbc.gg has none for it.</p>';
+  const l = allItems().map(it => ({ it, b: bisFor(it.id, p) })).filter(x => wants(x.b)).sort((a, b) => SLOTS.indexOf(a.it.slot) - SLOTS.indexOf(b.it.slot) || bisScore(a.b) - bisScore(b.b) || a.b.rank - b.b.rank);
+  const best = l.filter(x => x.b.worn), got = best.filter(x => s.items[x.it.id]).length;
+  return `<p class="small muted" style="margin:0 0 4px">${got} of ${best.length} BiS raid items given. Drops in the top 5 for ${esc(bisSpecName(n))} on <a href="https://wowtbc.gg/warcraftforever/bis-list/${BIS_SPECS[n][2]}/" target="_blank" rel="noopener">wowtbc.gg</a>.</p>` + l.map(({ it, b }) => `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: it.id }, false)}<span class="small muted">${esc([it.slot, it.boss, (RAIDS[it.raid] || {}).name].filter(Boolean).join(' · '))}</span></span>${bisTag(b)}${s.items[it.id] ? '<span class="pill ok">✓ has it</span>' : ''}</div>`).join('');
+}
 const DIALOGS = {
   // Giv et item: foreslåede spillere øverst
   give(m) {
     const it = getItem(m.id), inRaid = nightPeople().ids, everyone = m.all || !inRaid.length, q = norm(m.q);
     const list = suggestions(it, everyone ? Object.values(players().map).filter(p => p.active).map(p => p.id) : inRaid).filter(x => !q || norm(x.p.name + x.p.cls).includes(q));
     const usable = list.filter(x => x.fit < 2), shown = m.unfit || q ? list : usable;
-    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
-    return itemHead(it) + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">Team ${esc(UI.team)} · ${fmtDay(UI.date)}</span></div>
+    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)} <span class="small muted">${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
+    return itemHead(it) + bisSpecs(it) + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">Team ${esc(UI.team)} · ${fmtDay(UI.date)}</span></div>
       ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
       <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button></div>
-      <p class="small muted" style="margin:10px 0 0">Suggested order: right armor and stats → does not have it → fewest main-spec items → fewest in this slot → longest since last item.</p>
+      <p class="small muted" style="margin:10px 0 0">Suggested order: right armor and stats → does not have it → BiS, then top 5 → fewest main-spec items → fewest in this slot → longest since last item.</p>
       <div class="give-list">${shown.map(row).join('') || '<div class="empty">No one found.</div>'}
       ${shown.length < list.length ? `<button class="link" data-act="giveUnfit" style="padding:10px 4px">Show ${list.length - usable.length} who cannot use it</button>` : ''}</div>`}`;
   },
   info(m) {
     const it = getItem(m.id), l = awards().filter(a => a.item === it.id);
-    return itemHead(it) + `<p style="margin:14px 0 6px"><b>Given ${plural(l.length, 'time')}</b></p><div class="give-list">${l.map(a => `<div class="aw"><span style="width:90px" class="muted">${fmtDay(a.date)}</span><span class="it-t">${a.p ? pName(a.p, a) : 'Disenchanted / bank'} <span class="muted">Team ${esc(a.team)}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No one has got it yet.</p>'}</div>${L.items[it.id] && !BASE_ITEMS.has(it.id) ? `<div class="actions"><button class="btn danger" data-act="delItem" data-id="${it.id}">Remove from the loot table</button></div>` : ''}`;
+    return itemHead(it) + `${bisSpecs(it)}<p style="margin:14px 0 6px"><b>Given ${plural(l.length, 'time')}</b></p><div class="give-list">${l.map(a => `<div class="aw"><span style="width:90px" class="muted">${fmtDay(a.date)}</span><span class="it-t">${a.p ? pName(a.p, a) : 'Disenchanted / bank'} <span class="muted">Team ${esc(a.team)}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No one has got it yet.</p>'}</div>${L.items[it.id] && !BASE_ITEMS.has(it.id) ? `<div class="actions"><button class="btn danger" data-act="delItem" data-id="${it.id}">Remove from the loot table</button></div>` : ''}`;
   },
   player(m) {
     const p = getP(m.id); if (!p) return '<p>Player not found.</p><div class="actions"><button class="btn" data-act="close">Close</button></div>';
     const s = playerStats()[p.id] || NO_STATS;
     return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${esc([p.spec, p.cls].filter(Boolean).join(' '))}${p.team ? ' · Team ' + esc(p.team) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
       <div class="pills" style="margin:12px 0"><span class="pill ok">${s.ms} main spec</span><span class="pill warn">${s.os} off-spec</span>${SLOTS.filter(k => s.slots[k] || s.osSlots[k]).map(k => `<span class="pill">${k} <b>${(s.slots[k] || 0) + (s.osSlots[k] || 0)}</b></span>`).join('')}</div>
-      <div class="give-list">${s.list.map(a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), 'Team ' + a.team, a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
+      <div class="seg" style="margin-bottom:10px"><button class="${m.bis ? '' : 'active'}" data-act="playerTab" data-v="">Loot</button><button class="${m.bis ? 'active' : ''}" data-act="playerTab" data-v="1">BiS list</button></div>
+      <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), 'Team ' + a.team, a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
   },
   addPlayer(m) {
     const p = (m.id && L.players[m.id]) || {};
@@ -524,6 +570,7 @@ ACT.undo = () => { const u = UNDO; $('toast').hidden = true; UNDO = null; if (u)
 ACT.openItem = d => openDlg({ kind: 'give', id: +d.id, type: 'ms', q: '' });
 ACT.itemInfo = d => openDlg({ kind: 'info', id: +d.id });
 ACT.openPlayer = d => { if (getP(d.p)) openDlg({ kind: 'player', id: d.p, back: UI.dlg }); };
+ACT.playerTab = d => { UI.dlg.bis = !!d.v; renderDialog(); };
 ACT.giveType = d => { UI.dlg.type = d.v; renderDialog(); };
 ACT.giveAll = () => { UI.dlg.all = !UI.dlg.all; renderDialog(); };
 ACT.giveUnfit = () => { UI.dlg.unfit = true; renderDialog(); };
@@ -663,7 +710,7 @@ ACT.saveItem = async () => {
   let it; try { it = await lookupItem(id); } catch (e) { return toast(e.message); }
   if (where) { const i = where.indexOf(':'); it.raid = where.slice(0, i); it.boss = where.slice(i + 1); }
   if (!it.raid) return toast('Wowhead does not say who drops it. Choose the boss and press Add again.');
-  UI.dlg = null; UI.q = it.name; UI.slot = UI.kind = '';
+  UI.dlg = null; UI.q = it.name; UI.slot = UI.kind = UI.bis = '';
   write({ ['items/' + id]: it }); toast(`${it.name} added`, { ['items/' + id]: null });
 };
 ACT.delItem = d => { const it = L.items[d.id]; UI.dlg = null; write({ ['items/' + d.id]: null }); toast(`${it.name} removed from the table`, { ['items/' + d.id]: it }); };
@@ -754,7 +801,7 @@ ACT.theme = () => {
 const setH = k => v => { UI.h[k] = v; render(); };
 const CHG = {
   date: v => { if (v) { UI.date = v; render(); } },
-  slot: v => { UI.slot = v; render(); }, kind: v => { UI.kind = v; render(); }, boss: v => { UI.boss = v; render(); },
+  slot: v => { UI.slot = v; render(); }, kind: v => { UI.kind = v; render(); }, bis: v => { UI.bis = v; render(); }, boss: v => { UI.boss = v; render(); },
   'h.raid': v => { UI.h.boss = ''; setH('raid')(v); }, 'h.boss': setH('boss'), 'h.slot': setH('slot'), 'h.type': setH('type'),
   impOn: (v, d, el) => { UI.imp.rows[d.i].on = el.checked; render(); },
   impType: (v, d) => { UI.imp.rows[d.i].type = v; render(); },
@@ -812,7 +859,7 @@ function renderGate() {
   const g = $('gate');
   if (OFFLINE || (CLOUD.user && !CLOUD.error)) { g.hidden = true; g.innerHTML = ''; return; }
   g.hidden = false;
-  g.innerHTML = `<div class="dialog gate-box"><div class="logo" style="font-size:28px">⚔</div><h2>Topform Loot</h2>${CLOUD.error
+  g.innerHTML = `<div class="dialog gate-box"><img src="logo.png" alt="" width="84" height="84" style="border-radius:18px"><h2>Topform Loot</h2>${CLOUD.error
     ? `<p class="error">${esc(CLOUD.error)}</p><div class="actions" style="justify-content:center"><button class="btn" data-act="signOut">Sign out and try another account</button></div>`
     : '<p class="muted">For Topform officers. Sign in with the same Google account you use for the Raid Roster.</p><div class="actions" style="justify-content:center"><button class="btn primary" data-act="signIn">Sign in with Google</button></div>'}</div>`;
 }
