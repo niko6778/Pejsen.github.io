@@ -484,3 +484,13 @@ body::after {
 /* Vinduer og faste kolonner må ikke være gennemsigtige */
 .dialog, .toast, .note-card { background: var(--solid); }
 .tree-split { background: var(--card); border-radius: 0 8px 8px 0; }
+/* Links til de andre Topform-sider, adskilt fra sidens egne faner */
+.tab-link.first { position: relative; margin-left: 11px; }
+.tab-link.first::before { content: ''; position: absolute; left: -7px; top: 5px; bottom: 5px; width: 1px; background: var(--line-2); }
+/* Raid Roster har mange faner: bredere topbar, og på smallere skærme får fanerne deres egen linje */
+.topbar-inner.many { max-width: 1280px; }
+.tabs { scrollbar-width: thin; }
+@media (max-width: 1230px) {
+  .topbar-inner.many { flex-wrap: wrap; gap: 8px 18px; }
+  .topbar-inner.many .tabs { order: 3; max-width: 100%; }
+}

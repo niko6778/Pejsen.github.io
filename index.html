@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Raid Roster</title>
   <!-- ?v=… tvinger browseren til at hente den nye version. Tæl tallet op ved hver opdatering. -->
-  <link rel="stylesheet" href="style.css?v=49">
+  <link rel="stylesheet" href="style.css?v=50">
   <link rel="icon" href="loot/logo.png" type="image/png">
 </head>
 <body>
@@ -13,7 +13,7 @@
   <svg class="waves" viewBox="0 0 1440 400" preserveAspectRatio="none" aria-hidden="true"><path d="M0 170 C 240 90 420 250 720 190 S 1200 70 1440 150 L1440 400 L0 400 Z"/><path d="M0 250 C 300 180 520 320 820 260 S 1260 170 1440 230 L1440 400 L0 400 Z"/><path d="M0 320 C 260 280 560 380 900 330 S 1300 280 1440 310 L1440 400 L0 400 Z"/><path d="M0 250 C 300 180 520 320 820 260 S 1260 170 1440 230"/></svg>
   <!-- Topbar: navn + faner. Selve indholdet tegnes af app.js i <main id="view"> -->
   <header class="topbar">
-    <div class="topbar-inner">
+    <div class="topbar-inner many">
       <div class="brand">
         <img class="logo" src="loot/logo.png" alt="" width="30" height="30">
         <span>Raid Roster</span>
@@ -28,7 +28,8 @@
         <button data-act="tab" data-tab="log">Log</button>
         <button data-act="tab" data-tab="settings">Settings</button>
         <button data-act="tab" data-tab="todo">To-do</button>
-        <a class="tab-link" href="loot/">Loot ↗</a>
+        <a class="tab-link first" href="loot/">Loot ↗</a>
+        <a class="tab-link" href="https://niko6778.github.io/topform-logs/">Raid Lab ↗</a>
       </nav>
       <div class="top-right">
         <span class="status-dot" id="sync-status">Saved in this browser</span>
@@ -51,6 +52,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-  <script src="app.js?v=49"></script>
+  <script src="app.js?v=50"></script>
 </body>
 </html>
