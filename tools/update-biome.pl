@@ -49,7 +49,7 @@ my $out = "// Items med bonus mod en creature type eller i et biome, fra wowfore
   . "// [spec som på siden, klasse]\nconst BIOME_SPECS = " . $J->encode(\@specs) . ";\n"
   . "// [id, navn, kvalitet, ikon, slot og ilvl, types, biomes, effekt, hvor det dropper, { preraid | raidp1: [[spec, % bedre end BiS], …] }]\nconst BIOME_ITEMS = [\n"
   . join('', map { $J->encode($_) . ",\n" } @items) . "];\n";
-my $old = open(my $h, '<:utf8', 'loot/biome-data.js') ? do { local $/; <$h> } : ''; $old =~ s/\r//g;
+my $h; my $old = open($h, '<:utf8', 'loot/biome-data.js') ? do { local $/; <$h> } : ''; $old =~ s/\r//g;
 print scalar(@items), " items og ", scalar(keys %boss), " bosser fra wowforeverbislist.com\n";
 if ($old eq $out) { print "Ingen ændringer på wowforeverbislist.com\n"; exit; }
 open $h, '>:utf8', 'loot/biome-data.js' or die $!; print $h $out; close $h;
