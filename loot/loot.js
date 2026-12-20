@@ -496,13 +496,13 @@ const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 // ---------- 6. Visninger ----------
 const UI = {
   tab: location.hash.slice(1) || 'raid', team: '20:A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
-  dlg: null, imp: null, farm: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
 if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
 if (!GEAR_LISTS[UI.farmList]) UI.farmList = 't1';
 if (!/^(40$|\d+:)/.test(UI.team)) UI.team = '20:' + UI.team;
-const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, farm: UI.farm, farmList: UI.farmList, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
+const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, farm: UI.farm, farmList: UI.farmList, farmView: UI.farmView, packRaid: UI.packRaid, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
 
 const img = (icon, s = '') => `<img class="ic ${s}" src="https://wow.zamimg.com/images/wow/icons/medium/${encodeURIComponent(icon || 'inv_misc_questionmark')}.jpg" alt="" loading="lazy">`;
 const wh = id => `https://www.wowhead.com/forever/item=${+id}`;
@@ -733,12 +733,73 @@ function farmPlace(pl, who, no) {
   const top5 = pl.need.length - pl.bis;
   return `<div class="card farm"><div class="farm-h">${no ? `<span class="farm-no">${no}</span>` : ''}<h3>${esc(pl.name)}</h3>${pl.kind === 'other' ? '' : `<span class="pill ${pl.kind === 'raid' ? 'info' : ''}">${pl.kind === 'raid' ? 'Raid' : 'Dungeon'}</span>`}<span class="spacer"></span><b class="farm-n">${pl.need.length ? `${pl.bis} BiS` : 'Done ✓'}</b>${top5 ? `<span class="small muted nowrap">+ ${top5} in top 5</span>` : ''}</div>${pl.need.map(x => farmItem(x, who)).join('')}${pl.got.length ? `<details ${pl.need.length ? '' : 'open'}><summary class="small muted">Already has ${plural(pl.got.length, 'item')}</summary>${pl.got.map(x => farmItem(x, who)).join('')}</details>` : ''}</div>`;
 }
+// ----- Gear til bosserne (biome-data.js, fra wowforeverbislist.com): items med bonus mod bossens creature type eller biome -----
+const BIOME_PHASE = () => (UI.farmList === 't1' ? 'raidp1' : 'preraid');
+const SPEC_ALIAS = { Guardian: 'Feral (Tank)', Feral: 'Feral (DPS)', 'Melee Survival': 'Survival (Melee)', Shockadin: 'Retribution (Holy Shock)', Beastmastery: 'Beast Mastery', Dreamstate: 'Restoration' };
+// Er spec'en fra wowforeverbislist.com spillerens egen? "Combat (Daggers) Rogue" tæller som Combat
+function ownSpec(label, cls, spec) {
+  if (!spec) return false;
+  const base = label.slice(0, -cls.length - 1), want = SPEC_ALIAS[spec] || spec;
+  return base === want || base.replace(/ \(.*\)$/, '') === want || base.replace(/ \(.*\)$/, '') === spec;
+}
+function bossGear(who) {
+  const cls = who.p ? who.p.cls : BIS_SPECS[who.spec][0], spec = who.p ? who.p.spec : BIS_SPECS[who.spec][1], ph = BIOME_PHASE(), st = playerStats('');
+  const has = id => who.p && ((st[who.p.id] || NO_STATS).items[id] || (L.have[who.p.id] || {})[id]);
+  // Hver række: de specs fra klassen, hvis BiS den slår, med spillerens egen spec først
+  const rows = BIOME_ITEMS.map(([id, name, q, icon, meta, t, b, eff, from, beats]) => {
+    const specs = (beats[ph] || []).filter(([s, pct]) => pct > 0 && BIOME_SPECS[s][1] === cls).map(([s, pct]) => ({ label: BIOME_SPECS[s][0].slice(0, -cls.length - 1), pct, own: ownSpec(BIOME_SPECS[s][0], cls, spec) }))
+      .sort((x, y) => y.own - x.own || y.pct - x.pct);
+    return { id, name, q, icon, meta, t, b, eff, from, specs, own: specs.some(s => s.own), has: has(id) };
+  }).filter(r => r.specs.length);
+  // Bosser med samme type og biome får de samme items: vis dem samlet pr. raid
+  const raids = [];
+  for (const [boss, x] of Object.entries(BIOME_BOSSES)) {
+    let r = raids.find(y => y.name === x.raid); if (!r) raids.push(r = { name: x.raid, groups: [] });
+    const key = [...x.t, '|', ...x.b].join(' '); let g = r.groups.find(y => y.key === key);
+    if (!g) r.groups.push(g = { key, what: x.what, t: x.t, b: x.b, bosses: [], items: rows.filter(it => it.t.some(v => x.t.includes(v)) || it.b.some(v => x.b.includes(v))).sort((a, c) => c.own - a.own || c.specs[0].pct - a.specs[0].pct) });
+    g.bosses.push(boss);
+  }
+  const order = Object.keys(RAIDS).map(k => RAIDS[k].name.replace(/^The /, ''));
+  raids.sort((a, c) => order.indexOf(a.name) - order.indexOf(c.name));
+  raids.forEach(r => r.groups.forEach(g => g.bosses.sort((a, c) => bossOrder(Object.keys(RAIDS).find(k => RAIDS[k].name.replace(/^The /, '') === r.name), a) - bossOrder(Object.keys(RAIDS).find(k => RAIDS[k].name.replace(/^The /, '') === r.name), c))));
+  raids.forEach(r => r.groups.sort((a, c) => c.bosses.length - a.bosses.length));
+  return { cls, spec, raids };
+}
+// Pakkeliste: hvad skal med til raidet, og til hvilke bosser. Kun spillerens egen spec, hvis den har nogen.
+function packList(r) {
+  const out = {};
+  for (const g of r.groups) for (const it of g.items) {
+    const x = out[it.id + it.eff] = out[it.id + it.eff] || { it, bosses: [], groups: [] };
+    x.bosses.push(...g.bosses); x.groups.push(g);
+  }
+  const all = Object.values(out), own = all.filter(x => x.it.own);
+  return { list: (own.length ? own : all).sort((a, b) => b.bosses.length - a.bosses.length || b.it.specs[0].pct - a.it.specs[0].pct), own: !!own.length };
+}
+const PACK_RAIDS = [['Hyjal Summit', '20-man'], ['Barrow Deeps', '10-man'], ["Onyxia's Lair", 'Onyxia']];
+function viewBossGear(who) {
+  const g0 = bossGear(who), { cls, spec } = g0, dot = '<span class="muted">·</span>';
+  // Raidet følger holdet: 20-mands → Hyjal, 10-mands → Barrow Deeps, 40 → Onyxia, medmindre man har valgt selv
+  const pick = UI.packRaid || { 20: 'Hyjal Summit', 10: 'Barrow Deeps', 40: "Onyxia's Lair" }[sizeOf(UI.team)] || 'Hyjal Summit';
+  const raids = g0.raids.filter(r => r.name === pick), pack = raids[0] ? packList(raids[0]) : { list: [] };
+  const n = raids[0] ? raids[0].groups.reduce((s, g) => s + g.bosses.length, 0) : 0;
+  const where = (bosses, groups) => (bosses.length === n && n > 1 ? '<b>every boss</b>' : groups.map(g => (g.bosses.length > 2 ? `<b class="inl">the ${g.bosses.length} ${esc(g.what)} bosses</b>` : g.bosses.map(b => `<b class="inl">${esc(b)}</b>`).join(', '))).join(', '));
+  const packRow = ({ it, bosses, groups }) => `<div class="aw ${it.has ? 'have' : ''}">${img(it.icon)}<span class="it-t"><a class="q${it.q}" href="${wh(it.id)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:600">${esc(it.name)}</a><span class="small muted">${esc([it.meta, it.from].filter(Boolean).join(' · '))}</span><span class="small wear">Wear on ${where(bosses, groups)}</span></span><span class="pill ${it.specs[0].own ? 'ok' : ''}" title="${esc(it.specs[0].label)}: better than the BiS item in that slot against these bosses">${pack.own ? '' : esc(it.specs[0].label) + ' '}+${it.specs[0].pct}%</span>${it.has ? '<span class="pill ok">✓ has it</span>' : ''}</div>`;
+  const packCard = `<div class="card farm pack"><div class="farm-h"><h3>Bring to ${esc(pick)}</h3><span class="spacer"></span><b class="farm-n">${pack.list.length ? plural(pack.list.length, 'item') : ''}</b></div><p class="small muted" style="margin:0 0 6px">${pack.own ? `For ${esc(spec)} ${esc(cls)}.` : `None for ${spec ? esc(spec) + ' ' : ''}${esc(cls)} – showing the other ${esc(cls)} specs.`} Swap them in before the bosses they are for.</p>${pack.list.map(packRow).join('') || `<p class="muted small" style="margin:4px 0">Nothing to bring: no item beats a ${esc(cls)} BiS in ${esc(pick)}.</p>`}</div>`;
+
+  const row = it => `<div class="aw ${it.has ? 'have' : ''}">${img(it.icon)}<span class="it-t"><a class="q${it.q}" href="${wh(it.id)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:600">${esc(it.name)}</a><span class="small muted">${esc([it.meta, it.from].filter(Boolean).join(' · '))}</span><span class="small eff">${esc(it.eff)}</span><span class="pills" style="margin-top:4px">${it.specs.map(s => `<span class="pill ${s.own ? 'ok' : ''}" title="${esc(s.label)} ${esc(cls)}: ${s.pct}% better than the item in its BiS list for that slot, against this boss">${esc(s.label)} <b>+${s.pct}%</b></span>`).join('')}</span></span>${it.has ? '<span class="pill ok">✓ has it</span>' : ''}</div>`;
+  return `<p class="small muted" style="margin:14px 0 0">Items that get stronger against a boss's creature type or in its area, and beat the ${UI.farmList === 't1' ? 'raid' : 'pre-raid'} BiS of a ${esc(cls)} spec while it is active. Green = ${spec ? esc(spec) : 'your spec'}. From <a href="https://wowforeverbislist.com/biome-creature-gear/" target="_blank" rel="noopener">wowforeverbislist.com</a>, checked every Thursday, Sunday and Monday at 17:30.</p></div>`
+    + `<div class="seg" style="margin:16px 0 0">${PACK_RAIDS.map(([k, l]) => `<button class="${pick === k ? 'active' : ''}" data-act="packRaid" data-v="${esc(k)}">${esc(l)} · ${esc(k)}</button>`).join('')}</div>` + packCard
+    + raids.map(r => `<h2 class="farm-t">Boss by boss</h2><div class="farm-g">${r.groups.map(g => `<div class="card farm"><div class="farm-h"><h3>${esc(g.what === 'not known yet' ? 'Type not known yet' : g.what)}</h3><span class="spacer"></span><b class="farm-n">${g.items.length ? plural(g.items.length, 'item') : ''}</b></div><p class="small muted" style="margin:0 0 6px">${g.bosses.map(esc).join(` ${dot} `)}</p>${g.items.map(row).join('') || `<p class="muted small" style="margin:4px 0">Nothing here beats a ${esc(cls)} BiS item.</p>`}</div>`).join('')}</div>`).join('');
+}
+
 function viewFarm() {
   const who = farmWho(), all = Object.values(players().map).filter(p => p.active && CLASSES[p.cls]).sort((a, b) => a.name.localeCompare(b.name));
   const cur = who.p ? 'p:' + who.p.id : UI.farm;
   const pick = `<select id="farm-who" data-chg="farm" aria-label="Player or spec"><option value="">Choose player or spec…</option>${Object.keys(CLASSES).map(c => `<optgroup label="${c} players">${all.filter(p => p.cls === c).map(p => opt('p:' + p.id, `${p.name}${igName(p) ? ` – ${p.ig}` : ''} (${p.spec || c})`, cur)).join('')}</optgroup>`).join('')}${Object.keys(CLASSES).map(c => `<optgroup label="${c} specs">${BIS_SPECS.map((s, i) => (s[0] === c ? opt('s:' + i, `${s[1]} ${c}`, cur) : '')).join('')}</optgroup>`).join('')}</select>`;
-  const head = `<div class="card"><div class="row">${pick}<div class="seg">${Object.entries(FARM_LISTS).map(([k, v]) => `<button class="${UI.farmList === k ? 'active' : ''}" data-act="farmList" data-v="${k}" title="${esc(v[1])}">${v[0]}</button>`).join('')}</div><div class="seg"><button class="${UI.farmBis ? '' : 'active'}" data-act="farmBis" data-v="">BiS + top 5</button><button class="${UI.farmBis ? 'active' : ''}" data-act="farmBis" data-v="1">Only BiS</button></div></div>`;
-  if (!who.p && who.spec === undefined) return head + '<p class="muted" style="margin:12px 0 0">Choose a player or a spec to see which raids and dungeons have the most of their best-in-slot items.</p></div>';
+  const boss = UI.farmView === 'boss';
+  const head = `<div class="card"><div class="seg" style="margin-bottom:10px"><button class="${boss ? '' : 'active'}" data-act="farmView" data-v="">Where to farm</button><button class="${boss ? 'active' : ''}" data-act="farmView" data-v="boss">Gear for each boss</button></div><div class="row">${pick}<div class="seg">${Object.entries(FARM_LISTS).map(([k, v]) => `<button class="${UI.farmList === k ? 'active' : ''}" data-act="farmList" data-v="${k}" title="${esc(v[1])}">${v[0]}</button>`).join('')}</div>${boss ? '' : `<div class="seg"><button class="${UI.farmBis ? '' : 'active'}" data-act="farmBis" data-v="">BiS + top 5</button><button class="${UI.farmBis ? 'active' : ''}" data-act="farmBis" data-v="1">Only BiS</button></div>`}</div>`;
+  if (!who.p && who.spec === undefined) return head + `<p class="muted" style="margin:12px 0 0">${boss ? 'Choose a player or a spec to see which items beat their BiS against each raid boss.' : 'Choose a player or a spec to see which raids and dungeons have the most of their best-in-slot items.'}</p></div>`;
+  if (boss && (who.p ? CLASSES[who.p.cls] : who.spec !== undefined)) return head + viewBossGear(who);
   if (who.spec === undefined) return head + `<p class="muted" style="margin:12px 0 0">No BiS list for ${esc(who.p.name)}: the spec is missing on the roster, or wowtbc.gg has none for it. Choose a spec in the list instead.</p></div>`;
   const { best, places } = farmPlan(who), inst = places.filter(p => p.kind !== 'other'), other = places.filter(p => p.kind === 'other');
   const top = inst.find(p => p.bis), link = `https://wowtbc.gg/warcraftforever/bis-list/${BIS_SPECS[who.spec][2]}/`;
@@ -909,6 +970,8 @@ ACT.night = d => {
 };
 ACT.farmList = d => { UI.farmList = d.v; go(); };
 ACT.farmGo = d => { UI.farm = 'p:' + d.p; closeDlg(); UI.dlg = null; ACT.tab({ tab: 'farm' }); };
+ACT.packRaid = d => { UI.packRaid = d.v; go(); };
+ACT.farmView = d => { UI.farmView = d.v; go(); };
 ACT.farmBis = d => { UI.farmBis = !!d.v; go(); };
 ACT.farmHave = d => { const p = farmWho().p; if (p) write({ [`have/${p.id}/${d.id}`]: (L.have[p.id] || {})[d.id] ? null : true }); };
 ACT.tab = d => { UI.tab = d.tab; UI.q = ''; UI.boss = ''; history.replaceState(null, '', '#' + d.tab); go(); scrollTo(0, 0); };
