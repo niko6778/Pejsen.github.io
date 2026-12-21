@@ -205,8 +205,14 @@ function players() {
     if (r) { same[id] = r; continue; }
     map[id] = { id, ...who(p), cls: p.cls || '', spec: p.spec || '', ...pugTeam(p.team), active: true, pug: true };
   }
-  // Class og spec skiftet her på siden (L.change) vinder over rosteret. Loot-historikken følger med.
-  for (const [id, c] of Object.entries(L.change || {})) if (map[id] && c.cls) Object.assign(map[id], { cls: c.cls, spec: c.spec || '', changed: c });
+  // Navn, class og spec skiftet her på siden (L.change) vinder over rosteret. Loot-historikken følger med,
+  // og de gamle navne bliver i names, så import og signups stadig finder spilleren.
+  for (const [id, c] of Object.entries(L.change || {})) {
+    const p = map[id]; if (!p) continue;
+    p.changed = c;
+    if (c.cls) Object.assign(p, { cls: c.cls, spec: c.spec || '' });
+    if (c.name) { p.orig = p.name; p.name = c.name; if (!p.names.includes(norm(c.name))) p.names.push(norm(c.name)); }
+  }
   return (PCACHE = { map, same });
 }
 const canon = pid => (pid && players().same[pid]) || pid || '';
@@ -623,10 +629,10 @@ function viewPlayers() {
   const h = (k, l) => `<th><button class="${UI.sort === k ? 'on' : ''}" data-act="sort" data-k="${esc(k)}">${esc(l)}</button></th>`;
   const sum = k => list.reduce((n, p) => n + val(p, k), 0), dot = '<span class="z">·</span>';
   return teamBar(`<span class="spacer"></span><input type="text" id="q" data-inp="q" value="${esc(UI.q)}" placeholder="Search player or class…"><button class="btn" data-act="addPlayer">＋ Add player</button>`, true)
-    + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, ${size ? `<b>only from ${size}-man raids</b>` : 'from 10-, 20- and 40-man raids together'}. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, or a heading to sort.</p>
+    + `<div class="card"><p class="small muted" style="margin:0 0 10px">Main-spec items per slot, ${size ? `<b>only from ${size}-man raids</b>` : 'from 10-, 20- and 40-man raids together'}. <span class="warn-txt">+1</span> = off-spec. Tier tokens count in the slot they are for. Click a player for the full list, the pencil to edit name and spec, or a heading to sort.</p>
     <div class="table-wrap"><table class="matrix"><thead><tr>${h('name', 'Player')}${h('ms', 'MS')}${h('os', 'OS')}${SLOTS.map(s => h(s, s)).join('')}${h('last', 'Last MS')}</tr></thead><tbody>${list.map(p => {
       const s = st[p.id] || NO_STATS;
-      return `<tr><td>${pName(p.id)} <span class="small muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team10 || p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
+      return `<tr><td><span class="nowrap"><button class="pen" data-act="changeSpec" data-p="${esc(p.id)}" title="Edit name and spec" aria-label="Edit ${esc(p.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z M14 6l4 4"/></svg></button>${pName(p.id)}</span> <span class="small muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc(p.spec || p.cls)}${p.pug && !p.team ? ' · pug' : ''}${all && p.team ? ' · ' + esc(p.team10 || p.team) : ''}</span></td><td class="tot">${s.ms}</td><td>${s.os || dot}</td>${SLOTS.map(k => `<td>${s.slots[k] ? `<span class="n">${s.slots[k]}</span>` : ''}${s.osSlots[k] ? `<span class="osn">+${s.osSlots[k]}</span>` : ''}${s.slots[k] || s.osSlots[k] ? '' : dot}</td>`).join('')}<td class="small muted nowrap">${s.last ? fmtDay(s.last) : '–'}</td></tr>`;
     }).join('') || `<tr><td colspan="${SLOTS.length + 4}" class="empty">No players here yet.</td></tr>`}</tbody>${list.length ? `<tfoot><tr><td><b>Total</b></td><td class="tot">${sum('ms')}</td><td>${sum('os')}</td>${SLOTS.map(s => `<td><b>${sum(s)}</b></td>`).join('')}<td></td></tr></tfoot>` : ''}</table></div></div>`;
 }
 
@@ -932,28 +938,29 @@ const DIALOGS = {
       return `<div class="pills" style="margin:8px 0"><b class="sz">${z}-man</b><span class="pill ok">${x.ms} main spec</span><span class="pill warn">${x.os} off-spec</span>${SLOTS.filter(k => x.slots[k] || x.osSlots[k]).map(k => `<span class="pill">${k} <b>${(x.slots[k] || 0) + (x.osSlots[k] || 0)}</b></span>`).join('')}</div>`;
     };
     const loot = a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), teamLabel(a.team), a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`;
-    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${CLASSES[p.cls] || p.pug ? `<button class="btn small" data-act="changeSpec" data-p="${esc(p.id)}">Change class / spec</button>` : ''}${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
-      ${p.changed ? `<p class="small muted" style="margin:8px 0 0">${(p.changed.log || []).map(l => `${fmtDay(l.date)}: ${esc(l.from)} → ${esc(l.to)}, ${esc(l.start)}.`).join(' ')}</p>` : ''}
+    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Team / same person as</button>` : ''}${closeBtn}</div>
+      ${p.changed && p.changed.log ? `<p class="small muted" style="margin:8px 0 0">${(p.changed.log || []).map(l => `${fmtDay(l.date)}: ${esc(l.from)} → ${esc(l.to)}${l.start ? ', ' + esc(l.start) : ''}.`).join(' ')}</p>` : ''}
       <div style="margin:12px 0">${sizes.map(sum).join('')}</div>
       <div class="seg" style="margin-bottom:10px"><button class="${m.bis ? '' : 'active'}" data-act="playerTab" data-v="">Loot</button><button class="${m.bis ? 'active' : ''}" data-act="playerTab" data-v="1">BiS list</button></div>
       ${bisNo(p) === undefined ? '' : `<button class="link" data-act="farmGo" data-p="${esc(p.id)}" style="margin:0 0 10px 12px">Where to get their BiS items →</button>`}
       <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(loot).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
   },
-  // Skift class eller spec. Spørger hvor tællingen skal starte, når spilleren har fået loot.
+  // Ret navn, class og spec. Ved ny spec spørges der, hvor tællingen skal starte, når spilleren har fået loot.
   spec(m) {
     const p = getP(m.id), sizes = ['20', '40', '10'], st = Object.fromEntries(sizes.map(z => [z, (playerStats(z)[p.id] || NO_STATS).ms])), has = sizes.filter(z => st[z]);
     const total = has.reduce((n, z) => n + st[z], 0), roster = R.players[p.id], c = (L.change || {})[p.id];
-    return `<h3>Change class / spec – ${esc(p.name)}</h3><div class="form"><label for="sp-spec">Class / spec</label><select id="sp-spec">${specOpts(p.cls + ':' + p.spec)}</select></div>
-      ${total ? `<p style="margin:14px 0 6px"><b>${esc(p.name)} has got ${plural(total, 'main-spec item')}</b> <span class="muted">(${has.map(z => `${z}-man: ${st[z]}`).join(', ')})</span>. Where should ${esc(p.name)} start from now?</p>
+    return `<h3>Edit ${esc(p.name)}</h3><div class="form"><label for="sp-name">Name</label><input type="text" id="sp-name" value="${esc(p.name)}" maxlength="40" autocomplete="off"><label for="sp-spec">Class / spec</label><select id="sp-spec" onchange="document.getElementById('sp-count').hidden = !this.value || this.value === this.dataset.now" data-now="${esc(p.cls + ':' + p.spec)}">${specOpts(p.cls + ':' + p.spec)}</select></div>
+      <div id="sp-count" hidden>${total ? `<p style="margin:14px 0 6px"><b>${esc(p.name)} has got ${plural(total, 'main-spec item')}</b> <span class="muted">(${has.map(z => `${z}-man: ${st[z]}`).join(', ')})</span>. Where should ${esc(p.name)} start from now?</p>
       <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="keep" checked><span class="it-t"><b>Keep the count</b><span class="small muted">Still ${plural(total, 'item')}. Fair if the new spec uses the same gear.</span></span></label>
       <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="zero"><span class="it-t"><b>Start from 0</b><span class="small muted">Like a new player in the loot list. The old loot stays in the history.</span></span></label>
       <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="custom" id="sp-custom"><span class="it-t"><b>Start from</b><span class="small">${has.map(z => `<label class="nowrap" style="margin-right:12px">${z}-man <input type="number" min="0" max="99" class="sp-n" data-z="${z}" value="${st[z]}" style="width:60px" onfocus="document.getElementById('sp-custom').checked = true"></label>`).join('')}</span></span></label>` : '<p class="small muted">No main-spec loot yet, so the count does not change.</p>'}
-      <p class="small muted">Their BiS list and the suggestions follow the new spec. All their loot stays in the history. ${roster && c ? `The Raid Roster says ${esc([roster.spec, roster.cls].filter(Boolean).join(' '))}.` : 'The Raid Roster is not changed.'}</p>
-      <div class="actions">${c ? '<button class="btn" data-act="resetSpec" style="margin-right:auto">Use the Raid Roster again</button>' : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="saveSpec">Save</button></div>`;
+      <p class="small muted">Their BiS list and the suggestions follow the new spec.</p></div>
+      <p class="small muted">All their loot stays in the history, and imports still find them by their old name. ${roster && c ? `The Raid Roster says ${esc(p.orig || p.name)}, ${esc([roster.spec, roster.cls].filter(Boolean).join(' '))}.` : roster ? 'The Raid Roster is not changed.' : ''}</p>
+      <div class="actions">${c ? '<button class="btn" data-act="resetSpec" style="margin-right:auto">' + (roster ? 'Use the Raid Roster again' : 'Remove the changes') + '</button>' : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="saveSpec">Save</button></div>`;
   },
   addPlayer(m) {
     const p = (m.id && L.players[m.id]) || {}, pt = pugTeam(p.team), cur = pt.team10 ? '10:' + pt.team10 : pt.team ? '20:' + pt.team : '';
-    return `<h3>${m.id ? 'Edit player' : 'Add player'}</h3><div class="form"><label for="np-name">Character</label><input type="text" id="np-name" value="${esc(p.name || m.name || '')}" autocomplete="off"><label for="np-spec">Class</label><select id="np-spec">${specOpts(p.cls ? p.cls + ':' + p.spec : '')}</select><label for="np-team">Belongs to</label><select id="np-team">${opt('', 'Pug / no team', cur)}${allTeams().filter(t => t !== '40').map(t => opt(t, teamLabel(t), cur)).join('')}</select>${m.id ? `<label for="np-same">Same person as</label><select id="np-same">${opt('', 'No one on the roster', '')}${sameOpts(p)}</select>` : ''}</div>
+    return `<h3>${m.id ? 'Edit player' : 'Add player'}</h3><div class="form"><label for="np-name">Character</label><input type="text" id="np-name" value="${esc(p.name || m.name || '')}" autocomplete="off">${m.id ? '' : `<label for="np-spec">Class</label><select id="np-spec">${specOpts('')}</select>`}<label for="np-team">Belongs to</label><select id="np-team">${opt('', 'Pug / no team', cur)}${allTeams().filter(t => t !== '40').map(t => opt(t, teamLabel(t), cur)).join('')}</select>${m.id ? `<label for="np-same">Same person as</label><select id="np-same">${opt('', 'No one on the roster', '')}${sameOpts(p)}</select>` : ''}</div>
       <p class="small muted">${m.id ? 'Their loot history follows along. If you choose someone under "Same person as", the two become one player, also in later imports.' : `Added to the raid on ${fmtDay(UI.date)} for ${esc(teamLabel(UI.team))}. Regular raiders are best added on the Raid Roster.`}</p><div class="actions"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="savePlayer">Save</button></div>`;
   },
   editAward(m) {
@@ -1072,27 +1079,41 @@ ACT.addPlayer = () => openDlg({ kind: 'addPlayer', form: true, back: UI.dlg, nam
 ACT.editPlayer = d => openDlg({ kind: 'addPlayer', form: true, id: d.p, back: UI.dlg });
 ACT.changeSpec = d => openDlg({ kind: 'spec', form: true, id: d.p, back: UI.dlg });
 ACT.saveSpec = () => {
-  const m = UI.dlg, p = getP(m.id), [cls, spec] = $('sp-spec').value.split(':'), mode = (document.querySelector('[name=sp-start]:checked') || {}).value || 'keep';
-  if (!cls) return toast('Choose a class and spec');
-  const was = (L.change || {})[p.id] || null, same = cls === p.cls && spec === p.spec;
-  if (same && mode === 'keep') { UI.dlg = m.back || null; return render(); }
-  const base = {}; if (mode === 'custom') document.querySelectorAll('.sp-n').forEach(i => { base[i.dataset.z] = Math.max(0, Math.round(+i.value) || 0); });
-  const start = mode === 'zero' ? 'started from 0' : mode === 'custom' ? 'started from ' + Object.entries(base).map(([z, n]) => `${n} (${z}-man)`).join(', ') : 'kept the count';
-  const ch = { ...(was || {}), cls, spec, at: Date.now(), log: [...((was || {}).log || []), { date: today(), from: `${p.spec} ${p.cls}`.trim(), to: `${spec} ${cls}`, start }] };
-  if (mode !== 'keep') Object.assign(ch, { since: today(), base: mode === 'custom' ? base : null });
+  const m = UI.dlg, p = getP(m.id), [cls, spec] = $('sp-spec').value.split(':'), name = $('sp-name').value.trim();
+  if (!name) return toast('Write a name');
+  const was = (L.change || {})[p.id] || null, renamed = name !== p.name, newSpec = !!cls && (cls !== p.cls || spec !== p.spec);
+  if (!renamed && !newSpec) { UI.dlg = m.back || null; return render(); }
+  const taken = renamed && Object.values(players().map).find(x => x.id !== p.id && x.names.includes(norm(name)));
+  if (taken) return toast(`${taken.name} already uses that name`);
+  const ch = { ...(was || {}), log: [...((was || {}).log || [])] }, said = [];
+  if (renamed) {
+    ch.name = name === (p.orig || p.name) ? null : name;
+    ch.log.push({ date: today(), from: p.name, to: name });
+    said.push(`${p.name} is now called ${name}`);
+  }
+  if (newSpec) {
+    const mode = (document.querySelector('[name=sp-start]:checked') || {}).value || 'keep', base = {};
+    if (mode === 'custom') document.querySelectorAll('.sp-n').forEach(i => { base[i.dataset.z] = Math.max(0, Math.round(+i.value) || 0); });
+    const start = mode === 'zero' ? 'started from 0' : mode === 'custom' ? 'started from ' + Object.entries(base).map(([z, n]) => `${n} (${z}-man)`).join(', ') : 'kept the count';
+    Object.assign(ch, { cls, spec });
+    ch.log.push({ date: today(), from: `${p.spec} ${p.cls}`.trim() || '?', to: `${spec} ${cls}`, start });
+    // "at" hører til since: den må ikke flyttes, når tællingen bare fortsætter
+    if (mode !== 'keep') Object.assign(ch, { since: today(), at: Date.now(), base: mode === 'custom' ? base : null });
+    said.push(`${name} is now ${spec} ${cls}, ${start}`);
+  }
   UI.dlg = m.back || null;
   write({ ['change/' + p.id]: ch });
-  toast(`${p.name} is now ${spec} ${cls}, ${start}`, { ['change/' + p.id]: was });
+  toast(said.join('. '), { ['change/' + p.id]: was });
 };
 ACT.resetSpec = () => {
   const m = UI.dlg, p = getP(m.id), was = L.change[p.id], r = R.players[p.id] || {};
-  if (!confirm(`Use the Raid Roster's class again (${[r.spec, r.cls].filter(Boolean).join(' ') || 'unknown'})? The loot count goes back to counting all of ${p.name}'s loot.`)) return;
+  if (!confirm(`${R.players[p.id] ? `Use the Raid Roster again (${[p.orig || p.name, r.spec, r.cls].filter(Boolean).join(' ')})?` : `Remove the changes to ${p.name}?`} The loot count goes back to counting all of ${p.name}'s loot.`)) return;
   UI.dlg = m.back || null;
   write({ ['change/' + p.id]: null });
-  toast(`${p.name} follows the Raid Roster again`, { ['change/' + p.id]: was });
+  toast(`${p.orig || p.name}: changes removed`, { ['change/' + p.id]: was });
 };
 ACT.savePlayer = () => {
-  const m = UI.dlg, name = $('np-name').value.trim(), [cls, spec] = $('np-spec').value.split(':');
+  const m = UI.dlg, name = $('np-name').value.trim(), old = (m.id && L.players[m.id]) || {}, [cls, spec] = $('np-spec') ? $('np-spec').value.split(':') : [old.cls, old.spec];
   if (!name) return toast('Write the character name');
   const to = m.id && $('np-same') && $('np-same').value;
   if (to) {
@@ -1349,6 +1370,7 @@ document.addEventListener('toggle', e => { if (e.target.classList.contains('othe
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && UI.dlg) closeDlg();
   if (e.key === 'Enter' && e.target.id === 'np-name') ACT.savePlayer();
+  if (e.key === 'Enter' && e.target.id === 'sp-name') ACT.saveSpec();
   if (e.key === 'Enter' && e.target.id === 'council-email') ACT.addCouncil();
 });
 
