@@ -82,7 +82,7 @@ function toast(msg, undo) {
 // alias (navn i addon → spiller), signups (pr. dato) og settings (hvilke hold der bruger siden)
 const OFFLINE = typeof firebase === 'undefined' || /[?&]offline\b/.test(location.search);
 const STORE = OFFLINE ? 'loot.offline' : 'loot.v1';
-const emptyL = () => ({ awards: {}, players: {}, nights: {}, items: {}, alias: {}, signups: {}, settings: {}, have: {} });
+const emptyL = () => ({ awards: {}, players: {}, nights: {}, items: {}, alias: {}, signups: {}, settings: {}, have: {}, change: {} });
 let L = emptyL();
 let PENDING = {}; // sti → værdi, der endnu ikke er bekræftet gemt i databasen
 let R = { players: {}, weeks: {}, forty: { weeks: {} }, settings: {} }; // rosteret, kun læsning
@@ -205,6 +205,8 @@ function players() {
     if (r) { same[id] = r; continue; }
     map[id] = { id, ...who(p), cls: p.cls || '', spec: p.spec || '', ...pugTeam(p.team), active: true, pug: true };
   }
+  // Class og spec skiftet her på siden (L.change) vinder over rosteret. Loot-historikken følger med.
+  for (const [id, c] of Object.entries(L.change || {})) if (map[id] && c.cls) Object.assign(map[id], { cls: c.cls, spec: c.spec || '', changed: c });
   return (PCACHE = { map, same });
 }
 const canon = pid => (pid && players().same[pid]) || pid || '';
@@ -443,13 +445,20 @@ function playerStats(size = sizeOf(UI.team)) {
     x.items[a.item] = (x.items[a.item] || 0) + 1;
     x.list.push(a);
     if (size && sizeOf(a.team) !== size) continue;
+    if (beforeStart(a)) continue; // fra før et skift af spec, hvor tællingen startede forfra
     const os = a.type === 'os', b = os ? x.osSlots : x.slots;
     x[os ? 'os' : 'ms']++;
     b[a.slot] = (b[a.slot] || 0) + 1;
     if (!os && a.date > x.last) x.last = a.date;
   }
+  for (const [pid, c] of Object.entries(L.change || {})) {
+    const n = c.base ? (size ? +c.base[size] || 0 : Object.values(c.base).reduce((m, v) => m + (+v || 0), 0)) : 0;
+    if (n) (s[pid] = s[pid] || { ms: 0, os: 0, slots: {}, osSlots: {}, items: {}, last: '', list: [] }).ms += n;
+  }
   return s;
 }
+// Loot fra før spilleren skiftede spec og startede tællingen forfra
+const beforeStart = a => { const c = (L.change || {})[a.p]; return !!(c && c.since && (a.date < c.since || (a.date === c.since && (a.at || 0) < c.at))); };
 // Kan spilleren bruge itemet? 0 = passer godt, 1 = kan bruges (lavere armor eller andre stats), 2 = kan ikke
 function fitOf(it, p) {
   if (!CLASSES[p.cls]) return 1;
@@ -923,11 +932,24 @@ const DIALOGS = {
       return `<div class="pills" style="margin:8px 0"><b class="sz">${z}-man</b><span class="pill ok">${x.ms} main spec</span><span class="pill warn">${x.os} off-spec</span>${SLOTS.filter(k => x.slots[k] || x.osSlots[k]).map(k => `<span class="pill">${k} <b>${(x.slots[k] || 0) + (x.osSlots[k] || 0)}</b></span>`).join('')}</div>`;
     };
     const loot = a => `<div class="aw">${img((getItem(a.item) || {}).icon)}<span class="it-t">${itemLink(a, false)}<span class="small muted">${esc([a.slot, a.boss, fmtDay(a.date), teamLabel(a.team), a.note].filter(Boolean).join(' · '))}</span></span>${typeTag(a.type)}</div>`;
-    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
+    return `<div class="row"><h3 class="pl" style="margin:0;${clsVar(p.cls)}">${esc(p.name)}</h3><span class="muted">${igName(p) ? esc(p.ig) + ' · ' : ''}${esc([p.spec, p.cls].filter(Boolean).join(' '))}${teamsOf(p) ? ' · ' + esc(teamsOf(p)) : p.pug ? ' · pug' : ''}</span><span class="spacer"></span>${CLASSES[p.cls] || p.pug ? `<button class="btn small" data-act="changeSpec" data-p="${esc(p.id)}">Change class / spec</button>` : ''}${p.pug ? `<button class="btn small" data-act="editPlayer" data-p="${esc(p.id)}">Edit</button>` : ''}${closeBtn}</div>
+      ${p.changed ? `<p class="small muted" style="margin:8px 0 0">${(p.changed.log || []).map(l => `${fmtDay(l.date)}: ${esc(l.from)} → ${esc(l.to)}, ${esc(l.start)}.`).join(' ')}</p>` : ''}
       <div style="margin:12px 0">${sizes.map(sum).join('')}</div>
       <div class="seg" style="margin-bottom:10px"><button class="${m.bis ? '' : 'active'}" data-act="playerTab" data-v="">Loot</button><button class="${m.bis ? 'active' : ''}" data-act="playerTab" data-v="1">BiS list</button></div>
       ${bisNo(p) === undefined ? '' : `<button class="link" data-act="farmGo" data-p="${esc(p.id)}" style="margin:0 0 10px 12px">Where to get their BiS items →</button>`}
       <div class="give-list">${m.bis ? bisWishes(p, s) : s.list.map(loot).join('') || '<p class="muted">No loot yet.</p>'}</div>`;
+  },
+  // Skift class eller spec. Spørger hvor tællingen skal starte, når spilleren har fået loot.
+  spec(m) {
+    const p = getP(m.id), sizes = ['20', '40', '10'], st = Object.fromEntries(sizes.map(z => [z, (playerStats(z)[p.id] || NO_STATS).ms])), has = sizes.filter(z => st[z]);
+    const total = has.reduce((n, z) => n + st[z], 0), roster = R.players[p.id], c = (L.change || {})[p.id];
+    return `<h3>Change class / spec – ${esc(p.name)}</h3><div class="form"><label for="sp-spec">Class / spec</label><select id="sp-spec">${specOpts(p.cls + ':' + p.spec)}</select></div>
+      ${total ? `<p style="margin:14px 0 6px"><b>${esc(p.name)} has got ${plural(total, 'main-spec item')}</b> <span class="muted">(${has.map(z => `${z}-man: ${st[z]}`).join(', ')})</span>. Where should ${esc(p.name)} start from now?</p>
+      <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="keep" checked><span class="it-t"><b>Keep the count</b><span class="small muted">Still ${plural(total, 'item')}. Fair if the new spec uses the same gear.</span></span></label>
+      <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="zero"><span class="it-t"><b>Start from 0</b><span class="small muted">Like a new player in the loot list. The old loot stays in the history.</span></span></label>
+      <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="custom" id="sp-custom"><span class="it-t"><b>Start from</b><span class="small">${has.map(z => `<label class="nowrap" style="margin-right:12px">${z}-man <input type="number" min="0" max="99" class="sp-n" data-z="${z}" value="${st[z]}" style="width:60px" onfocus="document.getElementById('sp-custom').checked = true"></label>`).join('')}</span></span></label>` : '<p class="small muted">No main-spec loot yet, so the count does not change.</p>'}
+      <p class="small muted">Their BiS list and the suggestions follow the new spec. All their loot stays in the history. ${roster && c ? `The Raid Roster says ${esc([roster.spec, roster.cls].filter(Boolean).join(' '))}.` : 'The Raid Roster is not changed.'}</p>
+      <div class="actions">${c ? '<button class="btn" data-act="resetSpec" style="margin-right:auto">Use the Raid Roster again</button>' : ''}<button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="saveSpec">Save</button></div>`;
   },
   addPlayer(m) {
     const p = (m.id && L.players[m.id]) || {}, pt = pugTeam(p.team), cur = pt.team10 ? '10:' + pt.team10 : pt.team ? '20:' + pt.team : '';
@@ -1048,6 +1070,27 @@ ACT.saveAward = () => {
 };
 ACT.addPlayer = () => openDlg({ kind: 'addPlayer', form: true, back: UI.dlg, name: UI.dlg ? UI.dlg.q : '' });
 ACT.editPlayer = d => openDlg({ kind: 'addPlayer', form: true, id: d.p, back: UI.dlg });
+ACT.changeSpec = d => openDlg({ kind: 'spec', form: true, id: d.p, back: UI.dlg });
+ACT.saveSpec = () => {
+  const m = UI.dlg, p = getP(m.id), [cls, spec] = $('sp-spec').value.split(':'), mode = (document.querySelector('[name=sp-start]:checked') || {}).value || 'keep';
+  if (!cls) return toast('Choose a class and spec');
+  const was = (L.change || {})[p.id] || null, same = cls === p.cls && spec === p.spec;
+  if (same && mode === 'keep') { UI.dlg = m.back || null; return render(); }
+  const base = {}; if (mode === 'custom') document.querySelectorAll('.sp-n').forEach(i => { base[i.dataset.z] = Math.max(0, Math.round(+i.value) || 0); });
+  const start = mode === 'zero' ? 'started from 0' : mode === 'custom' ? 'started from ' + Object.entries(base).map(([z, n]) => `${n} (${z}-man)`).join(', ') : 'kept the count';
+  const ch = { ...(was || {}), cls, spec, at: Date.now(), log: [...((was || {}).log || []), { date: today(), from: `${p.spec} ${p.cls}`.trim(), to: `${spec} ${cls}`, start }] };
+  if (mode !== 'keep') Object.assign(ch, { since: today(), base: mode === 'custom' ? base : null });
+  UI.dlg = m.back || null;
+  write({ ['change/' + p.id]: ch });
+  toast(`${p.name} is now ${spec} ${cls}, ${start}`, { ['change/' + p.id]: was });
+};
+ACT.resetSpec = () => {
+  const m = UI.dlg, p = getP(m.id), was = L.change[p.id], r = R.players[p.id] || {};
+  if (!confirm(`Use the Raid Roster's class again (${[r.spec, r.cls].filter(Boolean).join(' ') || 'unknown'})? The loot count goes back to counting all of ${p.name}'s loot.`)) return;
+  UI.dlg = m.back || null;
+  write({ ['change/' + p.id]: null });
+  toast(`${p.name} follows the Raid Roster again`, { ['change/' + p.id]: was });
+};
 ACT.savePlayer = () => {
   const m = UI.dlg, name = $('np-name').value.trim(), [cls, spec] = $('np-spec').value.split(':');
   if (!name) return toast('Write the character name');
