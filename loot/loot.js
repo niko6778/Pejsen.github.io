@@ -83,7 +83,7 @@ function toast(msg, undo) {
 // alias (navn i addon → spiller), signups (pr. dato) og settings (hvilke hold der bruger siden)
 const OFFLINE = typeof firebase === 'undefined' || /[?&]offline\b/.test(location.search);
 const STORE = OFFLINE ? 'loot.offline' : 'loot.v1';
-const emptyL = () => ({ awards: {}, players: {}, nights: {}, items: {}, alias: {}, signups: {}, settings: {}, have: {}, change: {} });
+const emptyL = () => ({ awards: {}, players: {}, nights: {}, items: {}, alias: {}, signups: {}, settings: {}, have: {}, change: {}, need: {} });
 let L = emptyL();
 let PENDING = {}; // sti → værdi, der endnu ikke er bekræftet gemt i databasen
 let R = { players: {}, weeks: {}, forty: { weeks: {} }, settings: {} }; // rosteret, kun læsning
@@ -187,7 +187,7 @@ const awardTeam = a => (/^(40$|\d+:)/.test(a.team || '') ? a.team : teamForRaid(
 let PCACHE = null;
 function players() {
   if (PCACHE) return PCACHE;
-  ACACHE = FCACHE = LCACHE = null;
+  ACACHE = FCACHE = LCACHE = GCACHE = null;
   // Spillere vises med deres Discord-navn. ig = navnet i spillet, names = alle navne de kan findes på
   // ("Enslayed / Healluminati" findes på begge dele).
   const who = p => {
@@ -298,8 +298,92 @@ async function fetchLogs() {
     }
     LOGS = byDate; LCACHE = null;
     if (UI.tab === 'raid') remoteRender();
+    fetchGear(j.reports || []);
   } catch (e) { /* uden logs bruges kun hakkene og loot'et */ }
 }
+// ----- Gear fra logs (topform-logs gemmer hver spillers gear i hvert kill) -----
+// done = kills der er læst, chars = { navn: { cls, at, worn: { slot: item }, own: { item: 1 } } }, items = { id: [navn, kvalitet, ikon, ilvl] }
+const GEAR_URL = 'https://niko6778.github.io/topform-logs/data/fights/';
+let GEARLOG = { v: 1, done: {}, chars: {}, items: {} }, GCACHE = null, gearBusy = false;
+try { const g = JSON.parse(localStorage.getItem('loot.gear') || 'null'); if (g && g.v === 1) GEARLOG = g; } catch (e) { /* læses igen */ }
+function addGear(name, cls, at, items) {
+  const c = GEARLOG.chars[name] = GEARLOG.chars[name] || { cls, at: 0, worn: {}, own: {} };
+  for (const g of items) { c.own[g.id] = 1; GEARLOG.items[g.id] = [g.name, g.q, String(g.icon || '').replace(/\.jpg$/, ''), g.il]; }
+  if (at >= c.at) { c.at = at; c.cls = cls; c.worn = Object.fromEntries(items.map(g => [g.slot, g.id])); }
+}
+async function fetchGear(reports) {
+  if (gearBusy) return;
+  gearBusy = true;
+  const todo = reports.filter(r => /forever/.test(r.host || '')).flatMap(r => (r.kills || []).map(k => ({ key: `${r.code}-${k.id}`, at: r.start + k.startTime })))
+    .sort((a, b) => b.at - a.at).slice(0, 60).filter(k => !GEARLOG.done[k.key]);
+  let got = 0;
+  const next = async () => {
+    for (let k; (k = todo.shift());) {
+      try {
+        const r = await fetch(GEAR_URL + k.key + '.json'); if (!r.ok) continue; // er endnu ikke hentet af Raid Lab
+        const j = await r.json();
+        for (const [n, p] of Object.entries(j.players || {})) { const l = (p.s && p.s.gear && p.s.gear.items) || []; if (l.length) addGear(n, p.cls, k.at, l); }
+        got++; if (j.done) GEARLOG.done[k.key] = 1;
+      } catch (e) { /* prøves igen næste gang */ }
+    }
+  };
+  await Promise.all([next(), next(), next(), next()]);
+  gearBusy = false;
+  if (got) { GCACHE = null; try { localStorage.setItem('loot.gear', JSON.stringify(GEARLOG)); } catch (e) { /* fuldt lager: hentes igen næste gang */ } }
+  if (got || UI.tab === 'need') remoteRender();
+}
+const NO_GEAR = { at: 0, worn: {}, own: {} };
+// Spillerens gear fra logs. Har man flere navne, der passer, lægges de sammen
+function gearOf(pid) {
+  players();
+  if (!GCACHE) {
+    GCACHE = {};
+    for (const [n, c] of Object.entries(GEARLOG.chars)) {
+      const id = matchPlayer(n, c.cls).p; if (!id || (getP(id).cls && getP(id).cls !== c.cls)) continue;
+      const g = GCACHE[id]; GCACHE[id] = !g ? c : { ...(c.at > g.at ? c : g), own: { ...g.own, ...c.own } };
+    }
+  }
+  return GCACHE[pid] || NO_GEAR;
+}
+const gearInfo = id => { const a = GEARLOG.items[id], g = GEAR[id], it = getItem(id); return { id, name: a ? a[0] : g ? g[0] : it ? it.name : 'Item ' + id, q: a ? a[1] : g ? g[1] : it ? it.q : 1, icon: a ? a[2] : g ? g[2] : it ? it.icon : '', il: a ? a[3] : 0 }; };
+// Har spilleren itemet? Tokens tæller, når man har det item, de byttes til
+function ownsItem(p, id, st) {
+  const got = (st[p.id] || NO_STATS).items, tok = GEAR[id] && GEAR[id][5];
+  return got[id] || (tok && got[tok]) ? 'loot' : gearOf(p.id).own[id] ? 'log' : (L.have[p.id] || {})[id] ? 'own' : '';
+}
+// Hvor meget har spilleren brug for itemet? Bruger wowtbc's top 5 for spec'en i de slots, itemet står i.
+// off = '' (skal have det), 'has' (har det), 'better' (har noget bedre) eller 'out' (taget af listen i hånden)
+const PAIR = { 'Finger 1': 'Finger', 'Finger 2': 'Finger', 'Trinket 1': 'Trinket', 'Trinket 2': 'Trinket' };
+const LOG_SLOT = { Head: [0], Neck: [1], Shoulder: [2], Back: [14], Chest: [4], Wrist: [8], Hands: [9], Waist: [5], Legs: [6], Feet: [7], Finger: [10, 11], Trinket: [12, 13], Weapon: [15], 'Off hand': [16], Ranged: [17] };
+function needOf(id, p, st) {
+  const n = bisNo(p), lists = n === undefined ? null : GEAR_LISTS.t1[n], b = bisFor(id, p);
+  if (!lists || !wants(b)) return null;
+  const is = x => x === id || (GEAR[x] && GEAR[x][5] === id), slots = {};
+  lists.forEach(([worn, ...top], i) => {
+    if (!worn) return;
+    const s = PAIR[GEAR_SLOTS[i]] || GEAR_SLOTS[i], l = slots[s] = slots[s] || {};
+    for (const x of [worn, ...top]) l[x] = Math.min(l[x] ?? 99, x === worn ? 0 : top.indexOf(x) + 1);
+  });
+  // Hvert slot, itemet står i: hvad har man, der er bedre, og hvilke raid-items er der ellers at gå efter?
+  const spots = Object.entries(slots).filter(([, l]) => Object.keys(l).some(x => is(+x))).map(([slot, l]) => {
+    const ids = Object.keys(l).map(Number).sort((a, c) => l[a] - l[c]), mine = ids.filter(is), at = Math.min(...mine.map(x => l[x])), room = LOG_SLOT[slot].length;
+    const have = ids.filter(x => ownsItem(p, x, st)), better = have.filter(x => !is(x) && l[x] < at);
+    // Med to slots (ringe, trinkets) er det det næstbedste, man skal slå
+    const floor = have.length >= room ? l[have[room - 1]] : 99;
+    const all = ids.filter(x => is(x) || (GEAR[x] && GEAR_PLACES[GEAR[x][3]][1] === 'raid')), raid = all.filter(x => !is(x) && !have.includes(x) && l[x] < floor); // raid = andre, der stadig er en opgradering
+    const opts = all.length - mine.length + 1;
+    return { slot, better: better.length >= room ? better.slice(0, room) : null, raid, opts, floor, has: mine.some(x => have.includes(x)), rank: l };
+  });
+  if (!spots.length) return null;
+  const has = ownsItem(p, id, st) || spots.some(s => s.has), spot = spots.find(s => !s.better) || spots[0];
+  const said = ((L.need || {})[id] || {})[p.id], auto = has ? 'has' : spot.better ? 'better' : '';
+  const g = gearOf(p.id), worn = LOG_SLOT[spot.slot].map(k => g.worn[k]).filter(Boolean);
+  return { p, b, spot, auto, off: said === 'in' ? '' : said === 'out' ? 'out' : auto, said, opts: spot.opts, worn, seen: !!g.at };
+}
+// BiS-navnene på de andre faner: kun dem, der har itemet eller noget bedre ifølge wowtbc, fjernes. "Take off" gælder kun på Who needs it
+const bisGone = x => !!x && x.said !== 'in' && !!x.auto;
+const offText = x => (x.off === 'has' ? 'has it' : x.off === 'better' ? 'has better: ' + x.spot.better.map(i => gearInfo(i).name).join(' + ') : 'taken off by hand');
+
 // { "2026-12-17_20:A": { Bandalar: true } }. Holdet er det, de fleste i drabet er på.
 function logKills() {
   players();
@@ -536,8 +620,8 @@ function suggestions(it, pids, turn) {
   const st = playerStats();
   return pids.map(getP).filter(Boolean)
     // Står itemet på spillerens top 5, passer det, også selvom det fx er leather til en warrior
-    .map(p => { const s = st[p.id] || NO_STATS, bis = bisFor(it.id, p); return { p, s, bis, fit: wants(bis) ? 0 : fitOf(it, p), has: !!s.items[it.id] }; })
-    .sort((a, b) => a.fit - b.fit || a.has - b.has || (turn ? (a.p.team !== turn) - (b.p.team !== turn) : 0) || bisGroup(a.bis) - bisGroup(b.bis) || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
+    .map(p => { const s = st[p.id] || NO_STATS, bis = bisFor(it.id, p), need = needOf(it.id, p, st); return { p, s, bis, need, off: bisGone(need), fit: wants(bis) ? 0 : fitOf(it, p), has: !!ownsItem(p, it.id, st) || !!(need && need.auto === 'has') }; })
+    .sort((a, b) => a.fit - b.fit || a.has - b.has || (turn ? (a.p.team !== turn) - (b.p.team !== turn) : 0) || (a.off ? 2 : bisGroup(a.bis)) - (b.off ? 2 : bisGroup(b.bis)) || a.s.ms - b.s.ms || (a.s.slots[it.slot] || 0) - (b.s.slots[it.slot] || 0) || a.s.last.localeCompare(b.s.last) || a.p.name.localeCompare(b.p.name));
 }
 
 // ----- BiS (bis-data.js, fra wowtbc.gg) -----
@@ -550,10 +634,10 @@ const bisFor = (id, p) => { const n = bisNo(p); return n === undefined ? null : 
 const BIS_TOP = 5; // så mange placeringer vises på items
 const wants = b => b && (b.worn || b.rank <= BIS_TOP);
 const bisScore = b => (!b ? 99 : b.worn ? 0 : b.rank);
-// Spillere der har itemet på deres top 5 og ikke har fået det endnu. Bedste placering først.
+// Spillere der har itemet på deres top 5 og mangler det (har hverken itemet eller noget bedre). Bedste placering først.
 function bisPlayers(id, pids, st) {
   if (!BIS[id]) return [];
-  return pids.map(getP).filter(p => p && !(st[p.id] || NO_STATS).items[id]).map(p => ({ p, b: bisFor(id, p) })).filter(x => wants(x.b))
+  return pids.map(getP).filter(Boolean).map(p => needOf(id, p, st)).filter(x => x && !bisGone(x))
     .sort((a, b) => bisScore(a.b) - bisScore(b.b) || a.p.name.localeCompare(b.p.name));
 }
 const bisTag = b => `<span class="bis ${b.worn ? 'top' : ''}" title="${b.worn ? 'In the best-in-slot set' : `Number ${b.rank} in its slot`}">${b.worn ? 'BiS' : '#' + b.rank}</span>`;
@@ -562,13 +646,13 @@ const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 // ---------- 6. Visninger ----------
 const UI = {
   tab: location.hash.slice(1) || 'raid', team: '20:A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
-  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, doneOpen: false, min: {}, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, doneOpen: false, min: {}, need: [], needOpen: {}, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
 if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
 if (!GEAR_LISTS[UI.farmList]) UI.farmList = 't1';
 if (!/^(40$|\d+:)/.test(UI.team)) UI.team = '20:' + UI.team;
-const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, min: UI.min, farm: UI.farm, farmList: UI.farmList, farmView: UI.farmView, packRaid: UI.packRaid, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
+const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, min: UI.min, need: UI.need, farm: UI.farm, farmList: UI.farmList, farmView: UI.farmView, packRaid: UI.packRaid, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
 
 const img = (icon, s = '') => `<img class="ic ${s}" src="https://wow.zamimg.com/images/wow/icons/medium/${encodeURIComponent(icon || 'inv_misc_questionmark')}.jpg" alt="" loading="lazy">`;
 const wh = id => `https://www.wowhead.com/forever/item=${+id}`;
@@ -767,11 +851,10 @@ function farmWho() {
   if (p) return { p, spec: bisNo(p) };
   return { p: null, spec: k === 's' && BIS_SPECS[id] ? +id : undefined };
 }
-// Har spilleren itemet? 'loot' = givet her på siden (også som token), 'own' = sat med flueben, '' = nej
+// Har spilleren itemet? 'loot' = givet her på siden (også som token), 'log' = set i logs, 'own' = sat med flueben, '' = nej
 function farmHas(p, id, st) {
   if (!p) return '';
-  const got = (st[p.id] || NO_STATS).items, tok = GEAR[id][5];
-  return got[id] || (tok && got[tok]) ? 'loot' : (L.have[p.id] || {})[id] ? 'own' : '';
+  return ownsItem(p, id, st);
 }
 function farmPlan(who) {
   const st = playerStats(''), seen = {}, has = id => farmHas(who.p, id, st), best = { n: 0, got: 0 };
@@ -801,7 +884,7 @@ function farmItem(x, who) {
   const [name, q, icon, , src, tok] = GEAR[x.id], t = tok && getItem(tok), own = getItem(x.id);
   const from = src === 'Unknown' && own && own.boss ? own.boss : src; // wowtbc kender ikke altid bossen
   const slot = x.slot.replace(/ \d$/, '').replace('Ranged', 'Ranged / relic');
-  return `<div class="aw ${x.has ? 'have' : ''}">${img(icon)}<span class="it-t"><a class="q${q}" href="${wh(x.id)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:600">${esc(name)}</a><span class="small muted">${esc([slot, from].filter(Boolean).join(' · '))}${t ? ` · from ${esc(t.name)}` : ''}</span></span>${bisTag(x.b)}${!who.p ? '' : x.has === 'loot' ? '<span class="pill ok" title="Given on this site">✓ has it</span>' : `<button class="btn small ${x.has ? 'on' : ''}" data-act="farmHave" data-id="${x.id}" aria-pressed="${!!x.has}" title="${x.has ? 'Click to remove it again' : 'Mark that the player has this item'}">${x.has ? '✓ Has it' : 'Has it'}</button>`}</div>`;
+  return `<div class="aw ${x.has ? 'have' : ''}">${img(icon)}<span class="it-t"><a class="q${q}" href="${wh(x.id)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:600">${esc(name)}</a><span class="small muted">${esc([slot, from].filter(Boolean).join(' · '))}${t ? ` · from ${esc(t.name)}` : ''}</span></span>${bisTag(x.b)}${!who.p ? '' : x.has === 'loot' || x.has === 'log' ? `<span class="pill ok" title="${x.has === 'log' ? 'Seen in Warcraft Logs' : 'Given on this site'}">✓ has it</span>` : `<button class="btn small ${x.has ? 'on' : ''}" data-act="farmHave" data-id="${x.id}" aria-pressed="${!!x.has}" title="${x.has ? 'Click to remove it again' : 'Mark that the player has this item'}">${x.has ? '✓ Has it' : 'Has it'}</button>`}</div>`;
 }
 function farmPlace(pl, who, no) {
   const top5 = pl.need.length - pl.bis;
@@ -879,12 +962,44 @@ function viewFarm() {
   const top = inst.find(p => p.bis), link = `https://wowtbc.gg/warcraftforever/bis-list/${BIS_SPECS[who.spec][2]}/`;
   let no = 0;
   return head + `<p style="margin:14px 0 4px;font-size:16px">${top ? `Go to <b>${esc(top.name)}</b> first: ${plural(top.bis, 'BiS item')} still missing there.` : best.got === best.n ? '<b>All BiS items are collected.</b>' : 'No raid or dungeon has more BiS items on this list. See the other sources below.'}</p>
-    <p class="small muted" style="margin:0">${who.p ? `Has ${best.got} of ${best.n} BiS items. ` : ''}${FARM_LISTS[UI.farmList][1]} Only from the <a href="${link}" target="_blank" rel="noopener">${esc(bisSpecName(who.spec))} list on wowtbc.gg</a>. ${GEAR_CHANGED[who.spec] ? `This list last changed ${fmtDay(GEAR_CHANGED[who.spec])}. ` : ''}Checked for changes every Thursday, Sunday and Monday at 17:30. ${who.p ? 'Loot given on this site is ticked off by itself. Click Has it for items from dungeons, quests and crafting.' : 'Choose a player instead of a spec to tick items off.'}</p></div>
+    <p class="small muted" style="margin:0">${who.p ? `Has ${best.got} of ${best.n} BiS items. ` : ''}${FARM_LISTS[UI.farmList][1]} Only from the <a href="${link}" target="_blank" rel="noopener">${esc(bisSpecName(who.spec))} list on wowtbc.gg</a>. ${GEAR_CHANGED[who.spec] ? `This list last changed ${fmtDay(GEAR_CHANGED[who.spec])}. ` : ''}Checked for changes every Thursday, Sunday and Monday at 17:30. ${who.p ? 'Loot given on this site and gear seen in the logs is ticked off by itself. Click Has it for items from dungeons, quests and crafting.' : 'Choose a player instead of a spec to tick items off.'}</p></div>
     <h2 class="farm-t">Raids and dungeons</h2><div class="farm-g">${inst.map(p => farmPlace(p, who, p.need.length ? ++no : 0)).join('') || '<p class="muted">Nothing on this list comes from a raid or dungeon.</p>'}</div>
     ${other.length ? `<h2 class="farm-t">Other sources</h2><div class="farm-g">${other.map(p => farmPlace(p, who, 0)).join('')}</div>` : ''}`;
 }
 
-const VIEWS = { raid: viewRaid, players: viewPlayers, farm: viewFarm, history: viewHistory, table: viewTable, import: viewImport, settings: viewSettings };
+// ----- Who needs it: vælg items og se, hvem der har mest brug for dem -----
+// Rækkefølgen: BiS før top 5, så dem med færrest raid-items i top 5 til slottet, så dem med det dårligste gear dér nu, så færrest main spec-items
+function needList(id, pids, st) {
+  const l = pids.map(getP).filter(Boolean).map(p => needOf(id, p, st)).filter(Boolean), ms = x => (st[x.p.id] || NO_STATS).ms;
+  l.sort((a, b) => bisGroup(a.b) - bisGroup(b.b) || a.opts - b.opts || b.spot.floor - a.spot.floor || ms(a) - ms(b) || bisScore(a.b) - bisScore(b.b) || a.p.name.localeCompare(b.p.name));
+  return { on: l.filter(x => !x.off), off: l.filter(x => x.off) };
+}
+function needCard(id, pids, st) {
+  const it = getItem(id); if (!it) return '';
+  const { on, off } = needList(id, pids, st);
+  const link = i => { const g = gearInfo(i); return `<a class="q${+g.q}" href="${wh(i)}" target="_blank" rel="noopener">${esc(g.name)}</a>`; };
+  const rankTag = (x, i) => { const r = x.spot.rank[i]; return r === undefined ? '' : ' ' + bisTag({ worn: r === 0, rank: r }); };
+  const now = x => (!x.seen ? 'No gear in the logs yet' : x.worn.length ? 'Wears ' + x.worn.map(i => link(i) + rankTag(x, i)).join(' + ') : `Nothing in ${esc(x.spot.slot.toLowerCase())}`);
+  const opts = x => (x.opts <= 1 ? `<span class="pill ok" title="The only raid item in the top 5 for this slot">Only raid option</span>` : `<span class="pill" title="${esc(`Raid items in the top 5 for this slot, this one included. Still an upgrade: ` + (x.spot.raid.map(i => `${gearInfo(i).name} (${x.spot.rank[i] ? '#' + x.spot.rank[i] : 'BiS'})`).join(', ') || 'only this one'))}">${x.opts} raid options</span>`);
+  const row = (x, i) => `<div class="need-r ${x.off ? 'off' : ''}"><span class="need-n">${x.off ? '' : i + 1}</span><span class="it-t">${pName(x.p.id)} ${bisTag(x.b)} <span class="small muted need-s">${esc(x.p.spec)}</span><span class="small muted need-w">${x.off ? `<b class="inl">${esc(offText(x))}</b> · ` : ''}${now(x)}</span>${x.off || !x.spot.raid.length ? '' : `<span class="small muted need-w">Can also get ${x.spot.raid.map(j => link(j) + rankTag(x, j)).join(', ')}</span>`}</span><span class="pills">${x.off ? '' : opts(x)}<span class="pill" title="Main-spec items so far">${(st[x.p.id] || NO_STATS).ms} MS</span></span><button class="btn small" data-act="needSet" data-id="${it.id}" data-p="${esc(x.p.id)}" data-v="${x.off ? (x.said === 'out' && !x.auto ? '' : 'in') : (x.said === 'in' && x.auto ? '' : 'out')}">${x.off ? 'Put back' : 'Take off'}</button></div>`;
+  return `<div class="card need"><div class="farm-h">${img(it.icon)}<span class="it-t"><a class="q${+it.q}" href="${wh(it.id)}" target="_blank" rel="noopener" style="text-decoration:none;font-weight:700">${esc(it.name)}</a><span class="small muted">${esc([typeLine(it), it.boss].filter(Boolean).join(' · '))}</span></span><span class="spacer"></span><b class="farm-n">${on.length ? on.length + (on.length === 1 ? ' needs it' : ' need it') : 'No one needs it'}</b><button class="icon-x" data-act="needPick" data-id="${it.id}" title="Remove from the selection" aria-label="Remove">✕</button></div>
+    ${on.map(row).join('')}${!on.length && !off.length ? '<p class="small muted" style="margin:4px 0">Not in the top 5 on wowtbc.gg for anyone here.</p>' : ''}
+    ${off.length ? `<details class="need-off" data-id="${it.id}" ${(UI.needOpen || {})[it.id] ? 'open' : ''}><summary class="small muted">Taken off the list: ${off.length}</summary>${off.map(row).join('')}</details>` : ''}</div>`;
+}
+function viewNeed() {
+  const who = bisWho(), st = playerStats(), picked = UI.need.filter(getItem), sel = new Set(picked), seen = who.filter(p => gearOf(p).at).length;
+  const card = it => { const l = needList(it.id, who, st); return itemCard(it, 'needPick', '', 0, sel.has(it.id), bisLine(l.on) + (l.off.length ? `<span class="small muted">${l.off.length} taken off</span>` : '')); };
+  const read = gearBusy && !seen ? 'Reading gear from the logs…' : `Gear found in the logs for ${seen} of ${plural(who.length, 'player')}.`;
+  return teamBar('', true)
+    + `<div class="card"><div class="row"><h3 style="margin:0">Who needs it</h3><span class="spacer"></span><span class="small muted">${read}</span></div>
+      <p class="small muted" style="margin:6px 0 0">Click items below. Players who already have the item, or something better for that slot, are taken off the list. Order: BiS, then top 5 → fewest raid options for the slot → worst item there now → fewest main-spec items. Lists from <a href="https://wowtbc.gg/warcraftforever/bis-list/" target="_blank" rel="noopener">wowtbc.gg</a>, gear from Warcraft Logs.</p>
+      ${picked.length ? '<button class="link small" data-act="needClear" style="margin-top:6px">Clear the selection</button>' : ''}</div>
+    ${picked.length ? `<div class="need-g">${picked.map(id => needCard(id, who, st)).join('')}</div>` : ''}
+    <div class="card"><div class="row" style="margin-bottom:12px">${raidSeg()}<select data-chg="boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[UI.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, UI.boss)).join('')}</select></div>${itemFilters()}
+    ${itemGroups(filterItems(true).filter(it => bisList(it.id).some(wants)), card) || '<div class="empty">No items match the filters.</div>'}</div>`;
+}
+
+const VIEWS = { raid: viewRaid, need: viewNeed, players: viewPlayers, farm: viewFarm, history: viewHistory, table: viewTable, import: viewImport, settings: viewSettings };
 const canSettings = () => OFFLINE || CLOUD.officer;
 const banner = () => (!CLOUD.rules ? '' : `<div class="banner"><b>Loot is only saved in this browser.</b> The shared database does not allow the new loot data yet. The owner opens Firebase → Realtime Database → Rules, adds the block below next to <span class="mono">"roster"</span>, presses Publish and reloads this page. Everything saved here is then sent to the shared database by itself.<pre>"loot": {
   ".read":  (same text as in "roster"),
@@ -966,7 +1081,7 @@ const DIALOGS = {
     const it = getItem(m.id), everyone = m.all || !nightPeople().ids.length, q = norm(m.q), ony = UI.team === '40', turn = m.drop ? dropTurns()[m.drop] : ony ? nextTeam(fairCount(), fairKey(it)) : '';
     const list = suggestions(it, givePeople(m.all), turn).filter(x => !q || hits(x.p, q));
     const usable = list.filter(x => x.fit < 2), shown = m.unfit || q ? list : usable;
-    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)}${ony && x.p.team ? ` <span class="tag">${esc(x.p.team)}</span>` : ''} <span class="small muted">${igName(x.p) ? esc(x.p.ig) + ' · ' : ''}${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
+    const row = (x, i) => `<div class="give"><span>${i === 0 && !q && x.fit === 0 && !x.has ? '<span title="Top suggestion">★</span> ' : ''}${pName(x.p.id)}${ony && x.p.team ? ` <span class="tag">${esc(x.p.team)}</span>` : ''} <span class="small muted">${igName(x.p) ? esc(x.p.ig) + ' · ' : ''}${esc(x.p.spec || x.p.cls || 'unknown class')}</span></span><span class="pills">${x.bis ? bisTag(x.bis) : ''}${x.has ? '<span class="pill bad">has it</span>' : x.off ? `<span class="pill warn">${esc(offText({ ...x.need, off: x.need.auto }))}</span>` : ''}${x.fit === 1 ? '<span class="pill warn">not ideal</span>' : x.fit === 2 ? '<span class="pill bad">cannot use</span>' : ''}<span class="pill">${x.s.ms} MS${x.s.os ? ` +${x.s.os} OS` : ''}</span><span class="pill">${esc(it.slot)} ${x.s.slots[it.slot] || 0}</span></span><button class="btn small primary" data-act="give" data-p="${esc(x.p.id)}">Give</button></div>`;
     return itemHead(it) + bisSpecs(it) + (ony && fairKey(it) ? `<p class="fair" style="margin:12px 0 0">${turn ? turnTag(it, turn) : '<span class="pill">Either team</span>'}<span class="small muted">Main-spec so far – ${esc(fairText(it))}. Off-spec and disenchant do not count.</span></p>` : '') + `<div class="row" style="margin-top:14px"><div class="seg">${Object.entries(TYPES).filter(([k]) => k !== 'roll').map(([k, v]) => `<button class="${m.type === k ? 'active' : ''}" data-act="giveType" data-v="${k}">${v}</button>`).join('')}</div><span class="spacer"></span><span class="small muted">${esc(teamLabel(UI.team))} · ${fmtDay(UI.date)}</span></div>
       ${m.type === 'de' ? '<div class="empty"><button class="btn primary" data-act="give" data-p="">Save as disenchanted / bank</button></div>' : `
       <div class="row" style="margin-top:10px"><input type="text" id="give-q" data-inp="dlg.q" value="${esc(m.q)}" placeholder="Find player…" class="grow"><button class="btn" data-act="giveAll">${everyone ? 'Only players in the raid' : 'All players'}</button><button class="btn" data-act="addPlayer">＋ Pug</button></div>
@@ -1093,6 +1208,20 @@ ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
 ACT.reopen = d => { const x = doneBosses()[d.b]; write({ [`nights/${nightKey()}/open/${fbKey(d.b)}`]: x && x.open ? null : true }); };
 ACT.min = d => { if (UI.min[d.k]) delete UI.min[d.k]; else UI.min[d.k] = 1; go(); };
 ACT.minAll = d => { for (const k of JSON.parse(d.k)) if (d.v) UI.min[k] = 1; else delete UI.min[k]; go(); };
+// Resultatet står over listen: hold det klikkede item samme sted på skærmen
+ACT.needPick = (d, el) => {
+  const id = +d.id, card = el.classList.contains('item'), y = el.getBoundingClientRect().top;
+  UI.need = UI.need.includes(id) ? UI.need.filter(x => x !== id) : [...UI.need, id];
+  go();
+  const now = card && document.querySelector(`#view a.item[data-act="needPick"][data-id="${id}"]`);
+  if (now) scrollBy(0, now.getBoundingClientRect().top - y);
+};
+ACT.needClear = () => { UI.need = []; go(); };
+ACT.needSet = d => {
+  const path = `need/${d.id}/${d.p}`, was = ((L.need || {})[d.id] || {})[d.p] || null, p = getP(d.p);
+  write({ [path]: d.v || null });
+  toast(`${p ? p.name : 'Player'} is ${needOf(+d.id, p, playerStats()).off ? 'off' : 'back on'} the list`, { [path]: was });
+};
 ACT.kill = d => write({ [`nights/${nightKey()}/kills/${fbKey(d.b)}`]: !isKilled(d.b) });
 ACT.sort = d => { UI.sort = d.k; render(); };
 ACT.more = () => { UI.more += 200; render(); };
@@ -1429,7 +1558,7 @@ document.addEventListener('input', e => {
   if (k === 'h.q') UI.h.q = v; else UI.q = v;
   render();
 });
-document.addEventListener('toggle', e => { if (e.target.classList.contains('other')) UI.otherOpen = e.target.open; if (e.target.classList.contains('done-items')) UI.doneOpen = e.target.open; }, true); // bliver åben, når siden tegnes igen
+document.addEventListener('toggle', e => { if (e.target.classList.contains('other')) UI.otherOpen = e.target.open; if (e.target.classList.contains('done-items')) UI.doneOpen = e.target.open; if (e.target.classList.contains('need-off')) UI.needOpen[e.target.dataset.id] = e.target.open; }, true); // bliver åben, når siden tegnes igen
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && UI.dlg) closeDlg();
   if (e.key === 'Enter' && e.target.id === 'np-name') ACT.savePlayer();
@@ -1488,11 +1617,12 @@ ACT.removeCouncil = async d => {
   try { await firebase.database().ref('lootCouncil/' + d.key).remove(); toast(`${email} removed`); }
   catch (e) { toast('Could not remove: ' + e.message); }
 };
+// Tegn siden igen, når der kommer nye data, men ikke mens man skriver i de store felter
+const remoteRender = () => { if (!document.activeElement || !['imp-text', 'council-email'].includes(document.activeElement.id)) render(); };
 function startCloud() {
   firebase.initializeApp(FIREBASE_CONFIG);
   const db = firebase.database(); let first = true;
   // Tegn ikke siden om, mens man skriver i importfeltet eller en mail
-  const remoteRender = () => { if (!document.activeElement || !['imp-text', 'council-email'].includes(document.activeElement.id)) render(); };
   db.ref('.info/connected').on('value', s => { CLOUD.connected = !!s.val(); setStatus(); });
   firebase.auth().onAuthStateChanged(user => {
     for (const p of ['roster', 'lootRoster', 'loot', 'lootCouncil']) db.ref(p).off();
