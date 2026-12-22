@@ -321,8 +321,9 @@ function doneBosses(date = UI.date, team = UI.team) {
   const out = {}, bosses = RAIDS[teamRaid()].bosses, open = (L.nights[nightKey(date, team)] || {}).open || {}, before = [];
   for (let d = resetOf(date); d < date; d = addDays(d, 1)) before.push(d);
   const ds = drops(date, team), other = otherGiven(date, team), of = x => (getItem(x.item) || {}).boss;
+  // Et fjernet hak på en tidligere aften tæller ikke mod logs og loot. "Move up" flytter bossen op, hvis det er forkert.
   for (const b of bosses) {
-    const d = before.find(x => isKilled(b, x, team)), mine = ds.filter(x => of(x) === b);
+    const d = before.find(x => isKilled(b, x, team) || killProof(b, x, team)), mine = ds.filter(x => of(x) === b);
     if (d) out[b] = { date: d, early: true };
     else if ((mine.length && mine.every(x => x.given)) || (!mine.length && other.some(x => of(x) === b))) out[b] = { date };
     if (out[b]) out[b].open = !!open[fbKey(b)];
@@ -332,7 +333,11 @@ function doneBosses(date = UI.date, team = UI.team) {
 // En boss er nakket, når man har sat hak, når logs siger det, eller når der er droppet eller givet loot fra den samme aften
 function isKilled(boss, date = UI.date, team = UI.team) {
   const k = ((L.nights[nightKey(date, team)] || {}).kills || {})[fbKey(boss)];
-  return k !== undefined ? k : !!(logKills()[nightKey(date, team)] || {})[boss] || awards().some(a => a.date === date && a.team === team && a.boss === boss) || drops(date, team).some(x => (getItem(x.item) || {}).boss === boss);
+  return k !== undefined ? k : killProof(boss, date, team);
+}
+// Bevis for et drab uden om hakkene: logs eller loot
+function killProof(boss, date, team) {
+  return !!(logKills()[nightKey(date, team)] || {})[boss] || awards().some(a => a.date === date && a.team === team && a.boss === boss) || drops(date, team).some(x => (getItem(x.item) || {}).boss === boss);
 }
 // Det der er droppet i aften. Tildelingen af et drop hedder altid d_<drop>, så to officers ikke kan dele det samme ud to gange.
 const drops = (date = UI.date, team = UI.team) => Object.entries((L.nights[nightKey(date, team)] || {}).drops || {})
