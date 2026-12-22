@@ -37,7 +37,8 @@ const WEAPONS = {
 };
 const SLOTS = ['Head', 'Neck', 'Shoulder', 'Back', 'Chest', 'Wrist', 'Hands', 'Waist', 'Legs', 'Feet', 'Finger', 'Trinket', 'Weapon', 'Off hand', 'Ranged', 'Relic', 'Other'];
 const RAIDS = {
-  hyjal: { name: 'Hyjal Summit', size: 20, bosses: ['Bandalar', 'Ancient of Decay', 'Time-Lost Battalion', 'Sylvestris Dusksong', 'Old Gloomlurker', 'Gharalis the Abyssal', 'Kathris the Haunted', 'Anara Chillwind', 'Elder Minderel', 'Tracker Stillwind', 'Council of Thorns', 'Nythus the Dreambound', 'The Wild King'] },
+  // Topforms rute: Bandalar, venstre wing (Undergrove), højre (Southern Peaks), midten (Verdant Labyrinth) og de sidste tre
+  hyjal: { name: 'Hyjal Summit', size: 20, bosses: ['Bandalar', 'Old Gloomlurker', 'Gharalis the Abyssal', 'Kathris the Haunted', 'Anara Chillwind', 'Elder Minderel', 'Tracker Stillwind', 'Ancient of Decay', 'Time-Lost Battalion', 'Sylvestris Dusksong', 'Council of Thorns', 'Nythus the Dreambound', 'The Wild King'] },
   barrow: { name: 'Barrow Deeps', size: 10, bosses: ['Chillhowl', 'Elder Tangleclaw', 'Khalith the Dreadspinner', 'Well of Sorrow', 'Amethrax', "Del'lynar Songwood", 'Ravus and Darlissa', 'Sonya Darkhallow', 'Umbrinoth'] },
   ony: { name: "Onyxia's Lair", size: 40, bosses: ['Onyxia'] },
 };
@@ -186,7 +187,7 @@ const awardTeam = a => (/^(40$|\d+:)/.test(a.team || '') ? a.team : teamForRaid(
 let PCACHE = null;
 function players() {
   if (PCACHE) return PCACHE;
-  ACACHE = FCACHE = null;
+  ACACHE = FCACHE = LCACHE = null;
   // Spillere vises med deres Discord-navn. ig = navnet i spillet, names = alle navne de kan findes på
   // ("Enslayed / Healluminati" findes på begge dele).
   const who = p => {
@@ -283,10 +284,55 @@ function nightPeople(date = UI.date, team = UI.team) {
   for (const a of awards()) if (a.date === date && a.team === team && a.p) ids.add(a.p);
   return { ids: [...ids].filter(getP).sort((a, b) => getP(a).name.localeCompare(getP(b).name)), from };
 }
-// En boss er nakket, når man har sat hak, eller når der er droppet eller givet loot fra den samme aften
+// ----- Boss-drab fra logs (topform-logs, opdateres hver time) -----
+let LOGS = [], LCACHE = null; // LOGS: [{ date, raid, boss, who: [[navn, klasse], …] }]
+async function fetchLogs() {
+  try {
+    const j = await (await fetch('https://niko6778.github.io/topform-logs/data/index.json')).json();
+    const byDate = [];
+    for (const rep of j.reports || []) for (const k of rep.kills || []) {
+      const raid = Object.keys(RAIDS).find(r => RAIDS[r].size === k.size && RAIDS[r].bosses.some(b => k.name.startsWith(b)));
+      if (!raid) continue;
+      byDate.push({ date: isoDate(new Date(rep.start + k.startTime - 5 * 36e5)), raid, boss: RAIDS[raid].bosses.find(b => k.name.startsWith(b)), // efter midnat hører til aftenen før
+        who: Object.entries(rep.chars || {}).filter(([, c]) => c.k && c.k[k.id]).map(([n, c]) => [n, c.cls]) });
+    }
+    LOGS = byDate; LCACHE = null;
+    if (UI.tab === 'raid') remoteRender();
+  } catch (e) { /* uden logs bruges kun hakkene og loot'et */ }
+}
+// { "2026-12-17_20:A": { Bandalar: true } }. Holdet er det, de fleste i drabet er på.
+function logKills() {
+  players();
+  if (LCACHE) return LCACHE;
+  const out = {}, seen = {};
+  const pid = ([n, c]) => (n in seen ? seen[n] : (seen[n] = matchPlayer(n, c).p));
+  for (const k of LOGS) {
+    const size = String(RAIDS[k.raid].size), ids = k.who.map(pid).filter(Boolean), key = size === '10' ? 'team10' : 'team', t = size === '40' ? '' : mostTeam(ids, key);
+    // for få kendte navne, eller et blandet hold: gæt ikke
+    if (size !== '40' && (!t || ids.filter(p => getP(p)[key] === t).length < Math.max(3, k.who.length * 0.4))) continue;
+    if (size === '40' && ids.length < 10) continue;
+    const nk = nightKey(k.date, size === '40' ? '40' : size + ':' + t);
+    (out[nk] = out[nk] || {})[k.boss] = true;
+  }
+  return (LCACHE = out);
+}
+// Bosser der er færdige: dræbt tidligere i samme reset, eller alt loot fra aftenen er delt ud. { boss: { date, early } }
+function doneBosses(date = UI.date, team = UI.team) {
+  const out = {}, bosses = RAIDS[teamRaid()].bosses, open = (L.nights[nightKey(date, team)] || {}).open || {}, before = [];
+  for (let d = resetOf(date); d < date; d = addDays(d, 1)) before.push(d);
+  const ds = drops(date, team), other = otherGiven(date, team), of = x => (getItem(x.item) || {}).boss;
+  for (const b of bosses) {
+    const d = before.find(x => isKilled(b, x, team)), mine = ds.filter(x => of(x) === b);
+    if (d) out[b] = { date: d, early: true };
+    else if ((mine.length && mine.every(x => x.given)) || (!mine.length && other.some(x => of(x) === b))) out[b] = { date };
+    if (out[b]) out[b].open = !!open[fbKey(b)];
+  }
+  return out;
+}
+// En boss er nakket, når man har sat hak, når logs siger det, eller når der er droppet eller givet loot fra den samme aften
 function isKilled(boss, date = UI.date, team = UI.team) {
   const k = ((L.nights[nightKey(date, team)] || {}).kills || {})[fbKey(boss)];
-  return k !== undefined ? k : awards().some(a => a.date === date && a.team === team && a.boss === boss) || drops(date, team).some(x => (getItem(x.item) || {}).boss === boss);
+  return k !== undefined ? k : !!(logKills()[nightKey(date, team)] || {})[boss] || awards().some(a => a.date === date && a.team === team && a.boss === boss) || drops(date, team).some(x => (getItem(x.item) || {}).boss === boss);
 }
 // Det der er droppet i aften. Tildelingen af et drop hedder altid d_<drop>, så to officers ikke kan dele det samme ud to gange.
 const drops = (date = UI.date, team = UI.team) => Object.entries((L.nights[nightKey(date, team)] || {}).drops || {})
@@ -511,7 +557,7 @@ const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 // ---------- 6. Visninger ----------
 const UI = {
   tab: location.hash.slice(1) || 'raid', team: '20:A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
-  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, doneOpen: false, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
 if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
@@ -561,7 +607,7 @@ const itemFilters = () => `<div class="row filters">
     <select data-chg="kind" aria-label="Type"><option value="">All types</option>${ARMOR.map(s => opt(s, s, UI.kind)).join('')}${opt('token', 'Tier tokens', UI.kind)}</select>
     <select data-chg="bis" aria-label="Best in slot"><option value="">BiS: off</option>${opt('any', UI.tab === 'raid' ? 'BiS for someone in the raid' : 'BiS for someone here', UI.bis)}${Object.keys(CLASSES).map(c => `<optgroup label="${c}">${BIS_SPECS.map((s, i) => (s[0] === c ? opt(i, `${s[1]} ${c}`, UI.bis) : '')).join('')}</optgroup>`).join('')}</select>
   </div>`;
-function itemGroups(items, perItem) {
+function itemGroups(items, perItem, extra) {
   const g = {}, raidNo = Object.keys(RAIDS);
   for (const it of items) (g[it.raid + '|' + it.boss] = g[it.raid + '|' + it.boss] || []).push(it);
   return Object.values(g)
@@ -569,7 +615,7 @@ function itemGroups(items, perItem) {
     .map(list => {
       const { raid, boss } = list[0];
       list.sort((x, y) => SLOTS.indexOf(x.slot) - SLOTS.indexOf(y.slot) || x.name.localeCompare(y.name));
-      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span>${limitTag(raid, boss)}</div><div class="items">${list.map(perItem).join('')}</div>`;
+      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span>${extra ? extra(boss) : limitTag(raid, boss)}</div><div class="items">${list.map(perItem).join('')}</div>`;
     }).join('');
 }
 // Linjen på et item: spillere der har det som BiS eller top 5
@@ -584,7 +630,12 @@ const winner = a => (a.p ? (getP(a.p) || { name: a.pn }).name : 'Disenchanted');
 // Raid night: klik det der dropper, og del det ud bagefter. Her vises kun BiS, ikke hvem der har fået hvad.
 function viewRaid() {
   const raid = RAIDS[curRaid()], bosses = raid.bosses, killed = new Set(bosses.filter(b => isKilled(b)));
-  const items = filterItems(), people = nightPeople(), su = signups(UI.date), st = playerStats();
+  const info = doneBosses(), early = bosses.filter(b => info[b] && info[b].early), isDone = b => !!info[b] && !info[b].open;
+  const split = !UI.q && !UI.boss, all = filterItems(), items = split ? all.filter(it => !isDone(it.boss)) : all, doneItems = split ? all.filter(it => isDone(it.boss)) : [];
+  const why = b => (info[b].early ? `Killed ${fmtDay(info[b].date)}` : 'Loot handed out');
+  const chip = b => `<div class="boss ${killed.has(b) || (info[b] && info[b].early) ? 'dead' : ''} ${UI.boss === b ? 'sel' : ''}">${info[b] && info[b].early ? `<button class="kill" data-act="reopen" data-b="${esc(b)}" title="${why(b)} – click to move it ${info[b].open ? 'down' : 'up'}" aria-label="Move ${esc(b)} ${info[b].open ? 'down' : 'up'}">✓</button>` : `<button class="kill" data-act="kill" data-b="${esc(b)}" title="${killed.has(b) ? 'Killed – click to undo' : 'Mark as killed'}" aria-label="${esc(b)} killed" aria-pressed="${killed.has(b)}">✓</button>`}<button class="nm" data-act="boss" data-b="${esc(b)}" title="Show only loot from ${esc(b)}">${esc(b)}</button></div>`;
+  const doneList = bosses.filter(isDone), todo = bosses.filter(b => !isDone(b)), nKilled = bosses.filter(b => killed.has(b) || early.includes(b)).length;
+  const people = nightPeople(), su = signups(UI.date), st = playerStats();
   const ds = drops(), left = ds.filter(x => !x.given).length, cnt = {};
   for (const x of ds) cnt[x.item] = (cnt[x.item] || 0) + 1;
   const other = otherGiven(), got = {};
@@ -596,10 +647,10 @@ function viewRaid() {
     return `<div class="aw">${img(it.icon)}<span class="it-t">${itemLink({ item: +id }, false)}<span class="small muted">${esc([it.slot, it.boss].filter(Boolean).join(' · '))}</span></span><span class="stepper"><button data-act="undrop" data-id="${id}" aria-label="One less">−</button><b>${cnt[id]}</b><button data-act="drop" data-id="${id}" aria-label="One more" ${it.id && fullText(it) ? `class="off" title="${esc(fullText(it))}"` : ''}>＋</button></span></div>`;
   };
   return weekBar() + teamBar()
-    + `<div class="card"><div class="row"><h3>${esc(raid.name)}</h3><span class="pill ${killed.size ? 'ok' : ''}">${killed.size}/${bosses.length} killed</span><span class="spacer"></span>
+    + `<div class="card"><div class="row"><h3>${esc(raid.name)}</h3><span class="pill ${nKilled ? 'ok' : ''}">${nKilled}/${bosses.length} killed</span>${early.length ? `<span class="small muted">${early.length} of them earlier this reset</span>` : ''}<span class="spacer"></span>
         <div class="seg"><button class="${!UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="">All bosses</button><button class="${UI.killedOnly ? 'active' : ''}" data-act="killedOnly" data-v="1">Killed only</button></div></div>
-      <div class="bosses">${bosses.map(b => `<div class="boss ${killed.has(b) ? 'dead' : ''} ${UI.boss === b ? 'sel' : ''}"><button class="kill" data-act="kill" data-b="${esc(b)}" title="${killed.has(b) ? 'Killed – click to undo' : 'Mark as killed'}" aria-label="${esc(b)} killed" aria-pressed="${killed.has(b)}">✓</button><button class="nm" data-act="boss" data-b="${esc(b)}" title="Show only loot from ${esc(b)}">${esc(b)}</button></div>`).join('')}</div></div>
-    <div class="cols"><div class="card">${itemFilters()}${items.length ? itemGroups(items, card) : `<div class="empty">${UI.q ? 'No item matches your search.' : UI.killedOnly && !killed.size ? 'No bosses are marked as killed yet. Tick ✓ on a boss above.' : 'No items match the filters.'}<br><br><button class="btn" data-act="addItem">＋ Add an item by Wowhead ID</button></div>`}</div>
+      <div class="bosses">${todo.map(chip).join('')}</div>${doneList.length ? `<p class="small muted done-t">Already distributed</p><div class="bosses done">${doneList.map(chip).join('')}</div>` : ''}</div>
+    <div class="cols"><div class="card">${itemFilters()}${items.length ? itemGroups(items, card) : doneItems.length ? '<p class="muted" style="margin:8px 0">Nothing left here: the rest is already distributed.</p>' : `<div class="empty">${UI.q ? 'No item matches your search.' : UI.killedOnly && !killed.size ? 'No bosses are marked as killed yet. Tick ✓ on a boss above.' : 'No items match the filters.'}<br><br><button class="btn" data-act="addItem">＋ Add an item by Wowhead ID</button></div>`}${doneItems.length ? `<details class="done-items" ${UI.doneOpen ? 'open' : ''}><summary><b>Already distributed items</b> <span class="muted">${doneList.length} ${doneList.length === 1 ? 'boss' : 'bosses'}: killed earlier this reset, or the loot is handed out</span></summary>${itemGroups(doneItems, card, b => `<span class="small muted">${why(b)}</span><button class="link small" data-act="reopen" data-b="${esc(b)}">Move up</button>`)}</details>` : ''}</div>
     <div>
       <div class="card side-top"><div class="row"><h3>Dropped loot</h3><span class="spacer"></span>${ds.length ? `<span class="pill ${left ? 'warn' : 'ok'}">${ds.length - left}/${ds.length} handed out</span>` : ''}</div>
         <div class="drop-list">${[...new Set(ds.map(x => x.item))].map(dropRow).join('') || '<p class="muted" style="margin:8px 0 0">Click the items that drop. Click twice if two drop, and right-click to take one away.</p>'}</div>
@@ -1030,6 +1081,8 @@ ACT.limitsReset = () => { const was = L.settings.limits || null; write({ 'settin
 ACT.raid = d => { UI.raid = d.r; UI.boss = ''; UI.q = ''; go(); };
 ACT.boss = d => { UI.boss = UI.boss === d.b ? '' : d.b; UI.q = ''; go(); };
 ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
+// Flyt en færdig boss op igen (eller ned), fx hvis logs tager fejl
+ACT.reopen = d => { const x = doneBosses()[d.b]; write({ [`nights/${nightKey()}/open/${fbKey(d.b)}`]: x && x.open ? null : true }); };
 ACT.kill = d => write({ [`nights/${nightKey()}/kills/${fbKey(d.b)}`]: !isKilled(d.b) });
 ACT.sort = d => { UI.sort = d.k; render(); };
 ACT.more = () => { UI.more += 200; render(); };
@@ -1366,7 +1419,7 @@ document.addEventListener('input', e => {
   if (k === 'h.q') UI.h.q = v; else UI.q = v;
   render();
 });
-document.addEventListener('toggle', e => { if (e.target.classList.contains('other')) UI.otherOpen = e.target.open; }, true); // bliver åben, når siden tegnes igen
+document.addEventListener('toggle', e => { if (e.target.classList.contains('other')) UI.otherOpen = e.target.open; if (e.target.classList.contains('done-items')) UI.doneOpen = e.target.open; }, true); // bliver åben, når siden tegnes igen
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && UI.dlg) closeDlg();
   if (e.key === 'Enter' && e.target.id === 'np-name') ACT.savePlayer();
@@ -1483,3 +1536,4 @@ autoNight();
 document.addEventListener('visibilitychange', () => { if (!document.hidden && UI.auto && UI.auto !== today() && !UI.dlg) { autoNight(); render(); } });
 render(); setStatus(); renderGate();
 if (!OFFLINE) startCloud();
+fetchLogs(); setInterval(() => { if (!document.hidden) fetchLogs(); }, 6e5);

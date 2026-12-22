@@ -232,3 +232,8 @@ a.item.full:not(.given) { opacity: .45; }
 .pen { border: 0; background: none; padding: 4px; margin: 0 4px 0 -4px; cursor: pointer; color: var(--muted); vertical-align: middle; line-height: 0; border-radius: 5px; }
 .pen svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 .pen:hover, .pen:focus-visible { color: var(--accent); }
+.done-t { margin: 12px 0 0; }
+.bosses.done { margin-top: 6px; opacity: .65; }
+.done-items { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; } .done-items summary { cursor: pointer; font-size: 13px; }
+.done-items .boss-h .link { margin-left: auto; }
+.done-items .items { opacity: .75; }
