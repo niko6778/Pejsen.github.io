@@ -557,13 +557,13 @@ const bisSpecName = n => `${BIS_SPECS[n][1]} ${BIS_SPECS[n][0]}`;
 // ---------- 6. Visninger ----------
 const UI = {
   tab: location.hash.slice(1) || 'raid', team: '20:A', date: today(), raid: 'hyjal', boss: '', killedOnly: false, slot: '', kind: '', bis: '', q: '',
-  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, doneOpen: false, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
+  dlg: null, imp: null, farm: '', farmView: '', packRaid: '', farmList: 't1', farmBis: false, auto: '', otherOpen: true, doneOpen: false, min: {}, sort: 'ms', scope: 'team', more: 200, h: { q: '', slot: '', raid: '', boss: '', type: '' },
 };
 try { Object.assign(UI, JSON.parse(localStorage.getItem('loot.ui') || '{}')); } catch (e) { /* ignorer */ }
 if (!RAIDS[UI.raid]) UI.raid = 'hyjal';
 if (!GEAR_LISTS[UI.farmList]) UI.farmList = 't1';
 if (!/^(40$|\d+:)/.test(UI.team)) UI.team = '20:' + UI.team;
-const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, farm: UI.farm, farmList: UI.farmList, farmView: UI.farmView, packRaid: UI.packRaid, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
+const saveUI = () => { try { localStorage.setItem('loot.ui', JSON.stringify({ team: UI.team, raid: UI.raid, killedOnly: UI.killedOnly, min: UI.min, farm: UI.farm, farmList: UI.farmList, farmView: UI.farmView, packRaid: UI.packRaid, farmBis: UI.farmBis })); } catch (e) { /* ignorer */ } };
 
 const img = (icon, s = '') => `<img class="ic ${s}" src="https://wow.zamimg.com/images/wow/icons/medium/${encodeURIComponent(icon || 'inv_misc_questionmark')}.jpg" alt="" loading="lazy">`;
 const wh = id => `https://www.wowhead.com/forever/item=${+id}`;
@@ -607,15 +607,18 @@ const itemFilters = () => `<div class="row filters">
     <select data-chg="kind" aria-label="Type"><option value="">All types</option>${ARMOR.map(s => opt(s, s, UI.kind)).join('')}${opt('token', 'Tier tokens', UI.kind)}</select>
     <select data-chg="bis" aria-label="Best in slot"><option value="">BiS: off</option>${opt('any', UI.tab === 'raid' ? 'BiS for someone in the raid' : 'BiS for someone here', UI.bis)}${Object.keys(CLASSES).map(c => `<optgroup label="${c}">${BIS_SPECS.map((s, i) => (s[0] === c ? opt(i, `${s[1]} ${c}`, UI.bis) : '')).join('')}</optgroup>`).join('')}</select>
   </div>`;
+// Bosser kan minimeres (UI.min). Ved søgning eller én valgt boss er alt foldet ud.
+const minKey = (raid, boss) => raid + '|' + boss;
+const canMin = () => !UI.q && !UI.boss;
 function itemGroups(items, perItem, extra) {
   const g = {}, raidNo = Object.keys(RAIDS);
   for (const it of items) (g[it.raid + '|' + it.boss] = g[it.raid + '|' + it.boss] || []).push(it);
   return Object.values(g)
     .sort(([a], [b]) => raidNo.indexOf(a.raid) - raidNo.indexOf(b.raid) || bossOrder(a.raid, a.boss) - bossOrder(b.raid, b.boss))
-    .map(list => {
-      const { raid, boss } = list[0];
+    .map((list, i, groups) => {
+      const { raid, boss } = list[0], can = canMin(), min = can && !!UI.min[minKey(raid, boss)], keys = groups.map(([x]) => minKey(x.raid, x.boss)), allMin = keys.every(k => UI.min[k]);
       list.sort((x, y) => SLOTS.indexOf(x.slot) - SLOTS.indexOf(y.slot) || x.name.localeCompare(y.name));
-      return `<div class="boss-h"><h3>${esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span>${extra ? extra(boss) : limitTag(raid, boss)}</div><div class="items">${list.map(perItem).join('')}</div>`;
+      return `${can && !i && groups.length > 1 ? `<div class="min-all"><button class="link small" data-act="minAll" data-k="${esc(JSON.stringify(keys))}" data-v="${allMin ? '' : '1'}">${allMin ? 'Expand all' : 'Minimize all'}</button></div>` : ''}<div class="boss-h ${min ? 'min' : ''}"><h3>${can ? `<button class="min-btn" data-act="min" data-k="${esc(minKey(raid, boss))}" aria-expanded="${!min}" title="${min ? 'Expand' : 'Minimize'}"><span class="chev" aria-hidden="true">▾</span>${esc(boss || 'Unknown boss')}</button>` : esc(boss || 'Unknown boss')}</h3><span class="small muted">${esc(RAIDS[raid] ? RAIDS[raid].name : '')} · ${plural(list.length, 'item')}</span>${extra ? extra(boss) : limitTag(raid, boss)}</div>${min ? '' : `<div class="items">${list.map(perItem).join('')}</div>`}`;
     }).join('');
 }
 // Linjen på et item: spillere der har det som BiS eller top 5
@@ -1083,6 +1086,8 @@ ACT.boss = d => { UI.boss = UI.boss === d.b ? '' : d.b; UI.q = ''; go(); };
 ACT.killedOnly = d => { UI.killedOnly = !!d.v; UI.boss = ''; go(); };
 // Flyt en færdig boss op igen (eller ned), fx hvis logs tager fejl
 ACT.reopen = d => { const x = doneBosses()[d.b]; write({ [`nights/${nightKey()}/open/${fbKey(d.b)}`]: x && x.open ? null : true }); };
+ACT.min = d => { if (UI.min[d.k]) delete UI.min[d.k]; else UI.min[d.k] = 1; go(); };
+ACT.minAll = d => { for (const k of JSON.parse(d.k)) if (d.v) UI.min[k] = 1; else delete UI.min[k]; go(); };
 ACT.kill = d => write({ [`nights/${nightKey()}/kills/${fbKey(d.b)}`]: !isKilled(d.b) });
 ACT.sort = d => { UI.sort = d.k; render(); };
 ACT.more = () => { UI.more += 200; render(); };
