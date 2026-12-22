@@ -258,3 +258,6 @@ a.item.full:not(.given) { opacity: .45; }
 .need .farm-h { flex-wrap: nowrap; } .need .farm-h .it-t { flex: 1; white-space: normal; } .need .farm-h .it-t > * { white-space: normal; }
 .need .farm-h .spacer { display: none; }
 .need-r .it-t b.inl { display: inline; }
+.sp-logs { min-width: 0; }
+.sp-logs select { width: 100%; margin-bottom: 4px; }
+.sp-link { display: block; margin: 0 0 6px; }

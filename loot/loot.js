@@ -338,12 +338,26 @@ function gearOf(pid) {
   players();
   if (!GCACHE) {
     GCACHE = {};
-    for (const [n, c] of Object.entries(GEARLOG.chars)) {
-      const id = matchPlayer(n, c.cls).p; if (!id || (getP(id).cls && getP(id).cls !== c.cls)) continue;
+    const all = Object.entries(GEARLOG.chars).map(([n, c]) => ({ n, c, m: matchPlayer(n, c.cls) }));
+    const linked = new Set(all.filter(x => logLink(x.n)).map(x => x.m.p));
+    for (const { c, m: { p: id, how } } of all) {
+      if (!id || (getP(id).cls && getP(id).cls !== c.cls)) continue;
+      if (how === 'guess' && linked.has(id)) continue; // navnet er valgt i hånden: et gæt tæller ikke med
       const g = GCACHE[id]; GCACHE[id] = !g ? c : { ...(c.at > g.at ? c : g), own: { ...g.own, ...c.own } };
     }
   }
   return GCACHE[pid] || NO_GEAR;
+}
+// Navne fra logs. logKey = nøglen i L.alias, logLink = spilleren navnet er koblet til i hånden (eller ved en import)
+const logKey = n => fbKey(norm(bareName(n)));
+const logLink = n => { const id = canon(L.alias[logKey(n)]); return getP(id) ? id : ''; };
+// Navnene der hører til en spiller, og dem man kan vælge (samme class). Navne uden spiller først
+function logNames(p) {
+  const all = Object.entries(GEARLOG.chars).map(([n, c]) => { const m = matchPlayer(n, c.cls); return { n, ...c, p: m.p, guess: m.how === 'guess', link: logLink(n) }; }).sort((a, b) => a.n.localeCompare(b.n));
+  const rest = all.filter(x => x.p !== p.id && (!p.cls || x.cls === p.cls));
+  const mine = all.filter(x => x.p === p.id), linked = mine.some(x => x.link);
+  if (linked) rest.push(...mine.filter(x => x.guess).map(x => ({ ...x, p: '' }))); // et gæt bruges ikke, når der er valgt et navn
+  return { mine: mine.filter(x => !linked || !x.guess), free: rest.filter(x => !x.p), used: rest.filter(x => x.p) };
 }
 const gearInfo = id => { const a = GEARLOG.items[id], g = GEAR[id], it = getItem(id); return { id, name: a ? a[0] : g ? g[0] : it ? it.name : 'Item ' + id, q: a ? a[1] : g ? g[1] : it ? it.q : 1, icon: a ? a[2] : g ? g[2] : it ? it.icon : '', il: a ? a[3] : 0 }; };
 // Har spilleren itemet? Tokens tæller, når man har det item, de byttes til
@@ -987,12 +1001,13 @@ function needCard(id, pids, st) {
     ${off.length ? `<details class="need-off" data-id="${it.id}" ${(UI.needOpen || {})[it.id] ? 'open' : ''}><summary class="small muted">Taken off the list: ${off.length}</summary>${off.map(row).join('')}</details>` : ''}</div>`;
 }
 function viewNeed() {
-  const who = bisWho(), st = playerStats(), picked = UI.need.filter(getItem), sel = new Set(picked), seen = who.filter(p => gearOf(p).at).length;
+  const who = bisWho(), st = playerStats(), picked = UI.need.filter(getItem), sel = new Set(picked), miss = who.filter(p => !gearOf(p).at), seen = who.length - miss.length;
   const card = it => { const l = needList(it.id, who, st); return itemCard(it, 'needPick', '', 0, sel.has(it.id), bisLine(l.on) + (l.off.length ? `<span class="small muted">${l.off.length} taken off</span>` : '')); };
   const read = gearBusy && !seen ? 'Reading gear from the logs…' : `Gear found in the logs for ${seen} of ${plural(who.length, 'player')}.`;
   return teamBar('', true)
     + `<div class="card"><div class="row"><h3 style="margin:0">Who needs it</h3><span class="spacer"></span><span class="small muted">${read}</span></div>
       <p class="small muted" style="margin:6px 0 0">Click items below. Players who already have the item, or something better for that slot, are taken off the list. Order: BiS, then top 5 → fewest raid options for the slot → worst item there now → fewest main-spec items. Lists from <a href="https://wowtbc.gg/warcraftforever/bis-list/" target="_blank" rel="noopener">wowtbc.gg</a>, gear from Warcraft Logs.</p>
+      ${miss.length && seen ? `<details class="need-off" data-id="miss" ${(UI.needOpen || {}).miss ? 'open' : ''}><summary class="small muted">No gear found for ${plural(miss.length, 'player')}</summary><p class="small muted" style="margin:6px 0">Click a player to choose their name in the logs. Players who have not been in a logged boss kill yet cannot be found.</p><div class="pills">${miss.map(getP).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)).map(p => `<button class="btn small" data-act="changeSpec" data-p="${esc(p.id)}" style="${clsVar(p.cls)};color:var(--cls)">${esc(p.name)}</button>`).join('')}</div></details>` : ''}
       ${picked.length ? '<button class="link small" data-act="needClear" style="margin-top:6px">Clear the selection</button>' : ''}</div>
     ${picked.length ? `<div class="need-g">${picked.map(id => needCard(id, who, st)).join('')}</div>` : ''}
     <div class="card"><div class="row" style="margin-bottom:12px">${raidSeg()}<select data-chg="boss" aria-label="Boss"><option value="">All bosses</option>${RAIDS[UI.raid].bosses.concat(NON_BOSS).map(b => opt(b, b, UI.boss)).join('')}</select></div>${itemFilters()}
@@ -1019,6 +1034,15 @@ function render() {
 }
 
 // ---------- 7. Vinduer ----------
+// Feltet "Name in logs" under blyanten
+function logField(p) {
+  const { mine, free, used } = logNames(p), seen = x => 'last seen ' + fmtDay(isoDate(new Date(x.at)));
+  const o = (x, extra) => `<option value="${esc(x.n)}">${esc(`${x.n} (${extra})`)}</option>`;
+  return `<label for="sp-log">Name in logs</label><div class="sp-logs">
+    ${mine.map(x => (x.link ? `<label class="sp-link"><input type="checkbox" class="sp-keep" data-n="${esc(x.n)}" checked> <b>${esc(x.n)}</b> <span class="small muted">${seen(x)}</span></label>` : `<div class="sp-link"><b>${esc(x.n)}</b> <span class="small muted">found automatically, ${seen(x)}</span></div>`)).join('')}
+    <select id="sp-log"><option value="">${mine.length ? 'Add another name…' : 'Not linked – choose a name…'}</option>${free.length ? `<optgroup label="Not linked to anyone">${free.map(x => o(x, seen(x))).join('')}</optgroup>` : ''}${used.length ? `<optgroup label="Used by another player">${used.map(x => o(x, getP(x.p).name)).join('')}</optgroup>` : ''}</select>
+    <span class="small muted">${p.cls ? `Only ${esc(p.cls)} names are shown. ` : ''}Used for gear, boss kills and imports.</span></div>`;
+}
 let SCROLL = {}; // hvor langt hver liste er rullet, så man lander samme sted efter et valg
 function renderDialog() {
   const d = $('dialog'), m = UI.dlg, old = d.querySelector('.give-list');
@@ -1123,7 +1147,7 @@ const DIALOGS = {
   spec(m) {
     const p = getP(m.id), sizes = ['20', '40', '10'], st = Object.fromEntries(sizes.map(z => [z, (playerStats(z)[p.id] || NO_STATS).ms])), has = sizes.filter(z => st[z]);
     const total = has.reduce((n, z) => n + st[z], 0), roster = R.players[p.id], c = (L.change || {})[p.id];
-    return `<h3>Edit ${esc(p.name)}</h3><div class="form"><label for="sp-name">Name</label><input type="text" id="sp-name" value="${esc(p.name)}" maxlength="40" autocomplete="off"><label for="sp-spec">Class / spec</label><select id="sp-spec" onchange="document.getElementById('sp-count').hidden = !this.value || this.value === this.dataset.now" data-now="${esc(p.cls + ':' + p.spec)}">${specOpts(p.cls + ':' + p.spec)}</select></div>
+    return `<h3>Edit ${esc(p.name)}</h3><div class="form"><label for="sp-name">Name</label><input type="text" id="sp-name" value="${esc(p.name)}" maxlength="40" autocomplete="off"><label for="sp-spec">Class / spec</label><select id="sp-spec" onchange="document.getElementById('sp-count').hidden = !this.value || this.value === this.dataset.now" data-now="${esc(p.cls + ':' + p.spec)}">${specOpts(p.cls + ':' + p.spec)}</select>${logField(p)}</div>
       <div id="sp-count" hidden>${total ? `<p style="margin:14px 0 6px"><b>${esc(p.name)} has got ${plural(total, 'main-spec item')}</b> <span class="muted">(${has.map(z => `${z}-man: ${st[z]}`).join(', ')})</span>. Where should ${esc(p.name)} start from now?</p>
       <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="keep" checked><span class="it-t"><b>Keep the count</b><span class="small muted">Still ${plural(total, 'item')}. Fair if the new spec uses the same gear.</span></span></label>
       <label class="aw" style="cursor:pointer"><input type="radio" name="sp-start" value="zero"><span class="it-t"><b>Start from 0</b><span class="small muted">Like a new player in the loot list. The old loot stays in the history.</span></span></label>
@@ -1274,10 +1298,20 @@ ACT.saveSpec = () => {
   const m = UI.dlg, p = getP(m.id), [cls, spec] = $('sp-spec').value.split(':'), name = $('sp-name').value.trim();
   if (!name) return toast('Write a name');
   const was = (L.change || {})[p.id] || null, renamed = name !== p.name, newSpec = !!cls && (cls !== p.cls || spec !== p.spec);
-  if (!renamed && !newSpec) { UI.dlg = m.back || null; return render(); }
+  // Navn i logs: { 'alias/...': pid }, og det der stod der før, til Undo
+  const links = {}, unlink = {}, said = [], add = $('sp-log') ? $('sp-log').value : '';
+  const link = (n, v) => { const k = logKey(n); links['alias/' + k] = v; unlink['alias/' + k] = L.alias[k] || null; };
+  document.querySelectorAll('.sp-keep').forEach(i => { if (!i.checked) { link(i.dataset.n, null); said.push(`${i.dataset.n} is no longer linked to ${name}`); } });
+  if (add) { link(add, p.id); said.push(`${name} is ${add} in the logs`); }
+  if (!renamed && !newSpec) {
+    UI.dlg = m.back || null;
+    if (!said.length) return render();
+    write(links);
+    return toast(said.join('. '), unlink);
+  }
   const taken = renamed && Object.values(players().map).find(x => x.id !== p.id && x.names.includes(norm(name)));
   if (taken) return toast(`${taken.name} already uses that name`);
-  const ch = { ...(was || {}), log: [...((was || {}).log || [])] }, said = [];
+  const ch = { ...(was || {}), log: [...((was || {}).log || [])] };
   if (renamed) {
     ch.name = name === (p.orig || p.name) ? null : name;
     ch.log.push({ date: today(), from: p.name, to: name });
@@ -1294,8 +1328,8 @@ ACT.saveSpec = () => {
     said.push(`${name} is now ${spec} ${cls}, ${start}`);
   }
   UI.dlg = m.back || null;
-  write({ ['change/' + p.id]: ch });
-  toast(said.join('. '), { ['change/' + p.id]: was });
+  write({ ['change/' + p.id]: ch, ...links });
+  toast(said.join('. '), { ['change/' + p.id]: was, ...unlink });
 };
 ACT.resetSpec = () => {
   const m = UI.dlg, p = getP(m.id), was = L.change[p.id], r = R.players[p.id] || {};
