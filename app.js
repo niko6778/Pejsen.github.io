@@ -3537,6 +3537,7 @@ function parseWclLink(text) {
   return { host: host.split('.').length > 2 ? host : 'www.' + host, code: m[2] };
 }
 async function wclQuery(host, query, variables) {
+  if (/^forever\./i.test(host)) host = 'www.warcraftlogs.com'; // forever.warcraftlogs.com har intet API; www kender alle logs
   if (!WCLR.id || !WCLR.secret) throw new Error('No Warcraft Logs API key yet. Add it in Settings → Warcraft Logs.');
   if (!WCLR.token || WCLR.host !== host || Date.now() > WCLR.exp - 60000) {
     const res = await fetch(`https://${host}/oauth/token`, {
@@ -3559,9 +3560,14 @@ async function wclQuery(host, query, variables) {
   return j.data;
 }
 // Hent en log: dræbte bosser, hvem der var med på hver kill, og parses (dps for tanks/dps, hps for healers)
-async function fetchRaidLog(link) {
+async function fetchRaidLog(link, size) {
   const L = parseWclLink(link);
   if (!L) throw new Error('That is not a Warcraft Logs report link (…warcraftlogs.com/reports/…).');
+  if (size) { // ligger loggen på Raid Lab, kræves ingen API-nøgle
+    await loadLab(true);
+    const rep = LAB.reports.find(x => x.code === L.code && labKills(x, size).length);
+    if (rep) return buildLabLog([rep], size);
+  }
   const d = await wclQuery(L.host, `query($code:String){ reportData { report(code:$code) {
       title startTime
       fights(killType: Kills) { id encounterID name kill friendlyPlayers }
@@ -3589,14 +3595,31 @@ async function fetchRaidLog(link) {
   }
   return { host: L.host, code: L.code, title: rep.title, at: Date.now(), kills: kills.map(f => ({ id: f.encounterID, name: f.name })), players };
 }
-// Find spilleren til et navn fra loggen (karakternavn, uden at skelne store/små bogstaver)
-const playerByLogName = name => Object.values(S.players).find(p => (p.name || '').toLowerCase() === name.toLowerCase()
-  || (p.logName && p.logName.toLowerCase() === name.toLowerCase()));
+// Find spilleren til et navn fra loggen. Rosteret bruger korte navne (Abe = Abe Mad, Danvers = Danværs Forever):
+// passer navnet ikke helt, tages den eneste spiller af samme klasse, hvis navn begynder ens (samme regel som på Loot)
+const FOLD = new Map();
+function foldName(s) {
+  let f = FOLD.get(s);
+  if (f === undefined) FOLD.set(s, f = String(s || '').toLowerCase().normalize('NFD').replace(/[^\p{L}\p{N}]/gu, '').replace(/æ/g, 'e').replace(/ø/g, 'o').replace(/ß/g, 'ss'));
+  return f;
+}
+function sameStart(a, b) {
+  if (a.length < 3 || b.length < 3) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  return i === a.length || i === b.length || i >= 7;
+}
+function playerByLogName(name, cls) {
+  const all = Object.values(S.players), n = foldName(name);
+  const hit = all.find(p => p.logName && foldName(p.logName) === n) || all.find(p => foldName(p.name) === n);
+  if (hit) return hit;
+  const c = all.filter(p => (!cls || !p.cls || p.cls === cls) && sameStart(foldName(p.name), n));
+  return c.length === 1 ? c[0] : undefined;
+}
 const logEntry = (r, pid) => {
   if (!r.log) return null;
   const p = S.players[pid];
   if (!p) return null;
-  return Object.values(r.log.players).find(x => playerByLogName(x.name) === p) || null;
+  return Object.values(r.log.players).find(x => playerByLogName(x.name, x.cls) === p) || null;
 };
 // Point for et raid med log: raidede = bosser de var med på; bænkede = alle raidets bosser (× bench-faktor)
 function raidPoints(r) {
@@ -3619,7 +3642,7 @@ function logStats() {
   for (const w of Object.values(S.weeks)) for (const r of w.raids) {
     if (!r.log) continue;
     for (const [pid, x] of Object.entries(raidPoints(r))) { const s = S0(pid); s.pts += x.pts; s.kills += x.kills; s.bosses += r.log.kills.length; s.raids++; }
-    for (const x of Object.values(r.log.players)) { const p = playerByLogName(x.name); if (p) S0(p.id).parses.push(...x.parses); }
+    for (const x of Object.values(r.log.players)) { const p = playerByLogName(x.name, x.cls); if (p) S0(p.id).parses.push(...x.parses); }
   }
   for (const s of Object.values(st)) s.avg = s.parses.length ? Math.round(s.parses.reduce((a, b) => a + b, 0) / s.parses.length) : null;
   return st;
@@ -3630,9 +3653,10 @@ const parseCell = avg => avg == null ? '<span class="muted">–</span>' : `<b st
 function logLine(r) {
   if (r.log) {
     const names = Object.values(r.log.players).map(x => x.name);
-    const unmatched = names.filter(n => !playerByLogName(n));
+    const unmatched = Object.values(r.log.players).filter(x => !playerByLogName(x.name, x.cls)).map(x => x.name);
+    const parts = r.log.parts || [{ host: r.log.host, code: r.log.code, title: r.log.title }];
     return `<div class="log-line">
-      📊 <a href="https://${esc(r.log.host)}/reports/${esc(r.log.code)}" target="_blank" rel="noopener">${esc(r.log.title || 'Warcraft Logs')}</a>
+      📊 ${parts.map(x => `<a href="https://${esc(x.host)}/reports/${esc(x.code)}" target="_blank" rel="noopener">${esc(x.title || 'Warcraft Logs')}${x.date ? ' · ' + fmtDay(x.date) : ''}</a>`).join(' + ')}
       <span class="pill ok">${r.log.kills.length} boss${r.log.kills.length === 1 ? '' : 'es'} killed</span>
       <span class="small muted">${names.length - unmatched.length}/${names.length} players matched · fetched ${ago(r.log.at)}</span>
       <button class="btn small ghost" data-act="refreshLog" data-raid="${r.id}">Refresh</button>
@@ -3643,7 +3667,7 @@ function logLine(r) {
   return `<div class="log-line">
     <input type="text" id="log-${r.id}" placeholder="Paste the Warcraft Logs report link after the raid" style="flex:1;min-width:220px">
     <button class="btn small" data-act="fetchLog" data-raid="${r.id}">📊 Fetch log</button>
-    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Needs the Warcraft Logs API key in Settings → Warcraft Logs.</span>' : ''}
+    ${WCLR.keyState === 'none' && !WCLR.id ? '<span class="small muted">Logs come by themselves from Raid Lab.</span>' : ''}
   </div>`;
 }
 ACT.fetchLog = async d => {
@@ -3652,7 +3676,8 @@ ACT.fetchLog = async d => {
   if (!link) { toast('Paste the report link first'); return; }
   toast('Fetching the log…');
   try {
-    r.log = await fetchRaidLog(link);
+    if (r.log && r.log.parts) { await loadLab(true); const reps = LAB.reports.filter(x => logCodes(r.log).includes(x.code)); if (reps.length) r.log = buildLabLog(reps, +r.size); }
+    else r.log = await fetchRaidLog(link, +r.size);
     const total = r.log.kills.length;
     commit(`${r.name} (${fmtDay(r.date)}): Warcraft Logs "${r.log.title}" – ${total} boss${total === 1 ? '' : 'es'}, ${Object.keys(r.log.players).length} players`);
     toast(`${total} bosses fetched`);
@@ -3662,10 +3687,97 @@ ACT.refreshLog = d => ACT.fetchLog(d);
 ACT.removeLog = async d => {
   const { r } = raidOf(d);
   if (!await ask(`Remove the Warcraft Logs report from ${r.name} (${fmtDay(r.date)})? Its points and parses are no longer counted.`, 'Remove')) return;
-  (r.logSkip = r.logSkip || []).push(r.log.code); // auto-find sætter den ikke ind igen
+  (r.logSkip = r.logSkip || []).push(...logCodes(r.log)); // auto-find sætter den ikke ind igen
   delete r.log;
   commit(`${r.name} (${fmtDay(r.date)}): removed the Warcraft Logs report`);
 };
+
+// ---------- Logs fra Raid Lab (topform-logs) ----------
+// Raid Lab henter guildens logs hver time, så her kræves hverken API-nøgle eller Discord-adresse.
+// En log hører til det raid i ugen, der har samme størrelse og flest fælles spillere – uanset dagen, for et 20-mands
+// hold kan fortsætte mandag. Flere logs til samme raid (to aftener, eller to der logger) lægges sammen; hver boss tæller én gang.
+const LAB = { reports: [], at: 0, busy: null, msg: '' };
+const LAB_WEEKS = 3; // denne uge og de to forrige
+const cleanHost = h => (/warcraftlogs\.com$/i.test(h || '') ? h : 'www.warcraftlogs.com');
+function loadLab(force) {
+  if (LAB.busy) return LAB.busy;
+  if (!force && Date.now() - LAB.at < LOGF_EVERY) return Promise.resolve();
+  LAB.busy = (async () => {
+    try {
+      const res = await fetch('https://niko6778.github.io/topform-logs/data/index.json', { cache: 'no-cache' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      LAB.reports = (await res.json()).reports || []; LAB.msg = '';
+    } catch (e) { LAB.msg = 'Raid Lab: ' + e.message; }
+    LAB.at = Date.now(); LAB.busy = null;
+  })();
+  return LAB.busy;
+}
+const labKills = (rep, size) => (rep.kills || []).filter(k => k.size === size);
+const labChars = (rep, kills) => Object.entries(rep.chars || {}).filter(([, c]) => c.k && kills.some(k => c.k[k.id]));
+// Læg logs sammen til ét raid-log i samme form som fetchRaidLog
+function buildLabLog(reps, size) {
+  const kills = [], players = {}, seen = new Set();
+  const sorted = reps.slice().sort((a, b) => a.start - b.start || (a.code < b.code ? -1 : 1));
+  for (const rep of sorted) for (const k of labKills(rep, size)) {
+    if (seen.has(k.enc)) continue;
+    seen.add(k.enc); kills.push({ id: k.enc, name: k.name });
+    for (const [name, c] of labChars(rep, [k])) {
+      const key = name.toLowerCase(), p = players[key] = players[key] || { name, cls: c.cls || '', kills: 0, parses: [] };
+      p.kills++;
+      if (typeof c.k[k.id].p === 'number') p.parses.push(c.k[k.id].p);
+    }
+  }
+  const main = sorted[0];
+  return { host: cleanHost(main.host), code: main.code, title: main.title || 'Warcraft Logs', at: Date.now(), kills, players,
+    parts: sorted.map(r => ({ code: r.code, host: cleanHost(r.host), title: r.title || 'Warcraft Logs', date: isoDate(new Date(r.start)) })) };
+}
+const logCodes = l => (l ? (l.parts ? l.parts.map(p => p.code) : [l.code]) : []);
+const logSig = l => logCodes(l).slice().sort().join() + '|' + l.kills.length + '|' + Object.values(l.players).reduce((n, p) => n + p.kills, 0);
+function applyLabLogs(wid) {
+  const w = S.weeks[wid], added = [];
+  if (!w) return added;
+  const from = parseIso(wid).getTime(), to = parseIso(addDays(wid, 7)).getTime(), mine = new Map();
+  for (const rep of LAB.reports) {
+    if (rep.start < from || rep.start >= to) continue;
+    for (const size of new Set((rep.kills || []).map(k => k.size))) {
+      const ids = new Set(labChars(rep, labKills(rep, size)).map(([n, c]) => (playerByLogName(n, c.cls) || {}).id || n));
+      let best = null, top = 0;
+      for (const r of w.raids) {
+        if (+r.size !== size || !r.roster.length || (r.logSkip || []).includes(rep.code)) continue;
+        const score = r.roster.filter(e => ids.has(e.p)).length / Math.max(ids.size, r.roster.length);
+        if (score > top) { top = score; best = r; }
+      }
+      if (best && top >= 0.4) mine.set(best, [...(mine.get(best) || []), rep]);
+    }
+  }
+  for (const [r, reps] of mine) {
+    // En log, der er sat ind i hånden, bliver: findes den på Raid Lab, lægges den sammen med de andre
+    for (const code of logCodes(r.log)) if (!reps.some(x => x.code === code)) {
+      const rep = LAB.reports.find(x => x.code === code && labKills(x, +r.size).length);
+      if (rep) reps.push(rep);
+    }
+    if (r.log && !r.log.parts && !reps.some(x => x.code === r.log.code) && r.log.kills.length) continue;
+    const log = buildLabLog(reps, +r.size);
+    if (r.log && logSig(r.log) === logSig(log)) continue;
+    r.log = log;
+    added.push(`${r.name} (${log.kills.length} boss${log.kills.length === 1 ? '' : 'es'})`);
+  }
+  return added;
+}
+async function syncLab(manualWid) {
+  await loadLab(!!manualWid);
+  const weeks = manualWid ? [manualWid] : Array.from({ length: LAB_WEEKS }, (_, i) => addDays(resetOf(today()), -7 * i));
+  const done = weeks.map(wid => [wid, applyLabLogs(wid)]).filter(([, a]) => a.length);
+  if (done.length) commit('Warcraft Logs from Raid Lab: ' + done.map(([wid, a]) => `${weekLabel(wid)} – ${a.join(', ')}`).join(' · '));
+  return done.flatMap(([, a]) => a);
+}
+function maybeSyncLab() {
+  if (UI.tab !== 'week' && UI.tab !== 'attendance') return;
+  let cloudOk = true; try { cloudOk = !CLOUD.enabled || CLOUD.ready; } catch (e) { cloudOk = false; }
+  if (!cloudOk || document.hidden || UI.modal || LAB.busy || Date.now() - LAB.at < LOGF_EVERY) return;
+  syncLab();
+}
+setInterval(maybeSyncLab, 5000);
 
 // ---------- Find logs automatisk ----------
 // To kilder: 1) guildens reports på Warcraft Logs (Settings → Warcraft Logs → guild page)
@@ -3713,14 +3825,12 @@ async function logCandidates(wid) {
 }
 // Hvilket raid passer en log til? Samme dag, og flest fælles spillere i forhold til den største af log og roster
 function matchLogToRaid(w, date, names) {
-  const set = new Set(names.map(n => n.toLowerCase()));
+  const set = new Set(names.map(n => (playerByLogName(n) || {}).id || n));
   let best = null, bestScore = 0;
   for (const r of w.raids) {
-    if (r.date !== date || r.log) continue;
-    const roster = r.roster.map(e => pName(e.p).toLowerCase());
-    const logN = r.roster.map(e => S.players[e.p] && S.players[e.p].logName).filter(Boolean).map(s => s.toLowerCase());
-    const common = roster.filter((n, i) => set.has(n) || (logN[i] && set.has(logN[i]))).length;
-    const score = common / Math.max(set.size, roster.length || 1);
+    if ((r.date !== date && r.cont !== date) || r.log) continue;
+    const common = r.roster.filter(e => set.has(e.p)).length;
+    const score = common / Math.max(set.size, r.roster.length || 1);
     if (score > bestScore) { bestScore = score; best = r; }
   }
   return bestScore >= 0.4 ? best : null;
@@ -3734,7 +3844,7 @@ async function findLogsWeek(wid, manual) {
   try {
     const { list, errs: e1 } = await logCandidates(wid);
     errs.push(...e1);
-    const used = new Set(w.raids.flatMap(r => [r.log && r.log.code, ...(r.logSkip || [])]).filter(Boolean));
+    const used = new Set(w.raids.flatMap(r => [...logCodes(r.log), ...(r.logSkip || [])]).filter(Boolean));
     for (const c of list) {
       if (used.has(c.code) || LOGF.seen.has(c.code)) continue;
       try {
@@ -3769,22 +3879,26 @@ function maybeFindLogs() {
 setInterval(maybeFindLogs, 60000);
 // Nederst på ugen: status for automatisk log-søgning
 function logsSection(wid, w) {
-  const src = [(S.settings.wclGuild || '').trim() && 'Warcraft Logs guild', (S.settings.logsProxy || '').trim() && '#logs in Discord'].filter(Boolean);
+  const src = ['Raid Lab', (S.settings.wclGuild || '').trim() && 'Warcraft Logs guild', (S.settings.logsProxy || '').trim() && '#logs in Discord'].filter(Boolean);
   const withLog = w.raids.filter(r => r.log).length;
-  const t = LOGF.last[wid];
+  const t = Math.max(LOGF.last[wid] || 0, LAB.at), msg = LAB.msg || LOGF.msg[wid];
   const status = LOGF.busy[wid] ? 'Looking for logs…'
-    : !src.length ? 'Not set up: add the guild page or the #logs address in <button class="linklike" data-act="goLogsSettings">Settings → Warcraft Logs</button>.'
     : `Looks in ${src.join(' and ')} every 15 minutes while the page is open${t ? ` · last check ${new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : ''}`;
   return `<section class="card discord-send">
     <div class="row">
       <h3 style="margin:0">Warcraft Logs</h3>
-      <span class="small muted">${withLog}/${w.raids.length} raids have a log · ${status}${LOGF.msg[wid] ? ` · <span style="color:var(--warn)">${esc(LOGF.msg[wid])}</span>` : ''}</span>
+      <span class="small muted">${withLog}/${w.raids.length} raids have a log · ${status}${msg ? ` · <span style="color:var(--warn)">${esc(msg)}</span>` : ''}</span>
       <span class="spacer"></span>
-      <button class="btn" data-act="findLogs" ${src.length && !LOGF.busy[wid] ? '' : 'disabled'} title="Find this week's logs now and put each one on the raid it belongs to">🔎 Find logs now</button>
+      <button class="btn" data-act="findLogs" ${LOGF.busy[wid] ? 'disabled' : ''} title="Find this week's logs now and put each one on the raid it belongs to">🔎 Find logs now</button>
     </div>
   </section>`;
 }
-ACT.findLogs = () => findLogsWeek(UI.wid, true);
+ACT.findLogs = async () => {
+  const wid = UI.wid, got = await syncLab(wid);
+  if (got.length) return toast('Logs added: ' + got.join(', '));
+  if (WCLR.id && ((S.settings.wclGuild || '').trim() || (S.settings.logsProxy || '').trim())) return findLogsWeek(wid, true);
+  render(); toast(LAB.msg || 'No new logs found for this week');
+};
 ACT.goLogsSettings = () => {
   UI.tab = 'settings'; history.replaceState(null, '', '#settings'); render();
   const el = document.querySelector('[data-f="wclGuild"]');
@@ -3795,7 +3909,7 @@ function logsCard() {
   const g = parseGuildLink(st.wclGuild);
   return `<div class="card">
     <h3 style="margin-bottom:6px">Warcraft Logs</h3>
-    <p class="small muted" style="margin:0 0 10px">The page finds the week's logs by itself and puts each log on the raid it belongs to: the same day, and the raid whose roster has the most players from the log. It then fetches bosses, points and parses. Use one or both sources.</p>
+    <p class="small muted" style="margin:0 0 10px">The page gets the guild's logs from Raid Lab by itself (updated about every hour) and puts each log on the raid of the same size that has the most players from the log, also when the raid continued on another day. The fields below are extra sources, only needed for logs Raid Lab does not have.</p>
     <div class="kv">
       <label>Guild page</label><span><input type="text" value="${esc(st.wclGuild || '')}" data-chg="setting" data-f="wclGuild" placeholder="https://…warcraftlogs.com/guild/id/…" style="min-width:320px">
         <span class="small ${g ? '' : 'muted'}">${g ? '✓ guild found' : (st.wclGuild ? 'not a guild link' : "Topform's guild page on Warcraft Logs. Logs must be uploaded with the guild Topform chosen.")}</span></span>
