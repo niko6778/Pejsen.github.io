@@ -1540,8 +1540,9 @@ function availabilitySection(wid, w) {
     ${days.map(({ d, sus }) => {
       const su = sus.find(x => x.p === p.id);
       const st = su ? su.st : 'none';
+      const away = awayOn(p, d.date);
       const title = su && su.opts.length ? `Signed up as ${su.opts.map(o => o.s + ' ' + o.c).join(' / ')}` : '';
-      return `<td><select class="avail st-${st}" data-chg="avail" data-date="${d.date}" data-p="${esc(p.id)}" title="${esc(title)}">${AVAIL_OPTS.map(([v, l]) => `<option value="${v}" ${v === st ? 'selected' : ''}>${l}</option>`).join('')}</select></td>`;
+      return `<td><select class="avail st-${st}" data-chg="avail" data-date="${d.date}" data-p="${esc(p.id)}" title="${esc(title)}">${AVAIL_OPTS.map(([v, l]) => `<option value="${v}" ${v === st ? 'selected' : ''}>${l}</option>`).join('')}</select>${away ? `<div class="small muted" title="${esc(awaySpan(away) + (away.note ? ' · ' + away.note : ''))}">🏖 Vacation</div>` : ''}</td>`;
     }).join('')}
   </tr>`;
   };
@@ -1557,6 +1558,14 @@ function availabilitySection(wid, w) {
   };
   const table = roles => `<table class="avail-table"><thead><tr><th>Player</th><th>Spec <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">(+ off-spec)</span></th>${days.map(({ d }) => `<th>${esc(fmtDay(d.date))}</th>`).join('')}</tr></thead><tbody>${roles.map(group).join('')}</tbody></table>`;
   const count = role => byRole(role).length;
+  // Knapper: tag dem der mangler signup (kun kommende raid-dage på Raids-fanen)
+  const next = isForty() ? [] : missingDays(wid);
+  const missing = new Set(next.flatMap(x => x.tag.map(p => p.id))).size;
+  const tagRow = next.length && players.length ? `<div class="row" style="margin:10px 0">
+        <button class="btn primary" data-act="tagMissing" ${UI.tagBusy ? 'disabled' : ''} title="Tag active players without a signup on Discord. You see the names before anything is posted.">${UI.tagBusy ? 'Checking signups…' : `🔔 Tag missing signups${missing ? ` (${missing})` : ''}`}</button>
+        <button class="btn" data-act="goVacation" title="Open the vacation calendar on the Players tab">🏖 Vacation</button>
+        <span class="small muted">Inactive players and players on vacation are not tagged.</span>
+      </div>` : '';
   return `<section class="card">
     <details open>
       <summary><h3 style="display:inline">Availability</h3></summary>
@@ -1564,6 +1573,7 @@ function availabilitySection(wid, w) {
         <span class="pill st-yes">Signed up</span><span class="pill st-tentative">Tentative</span><span class="pill st-late">Late</span><span class="pill st-bench">Bench</span><span class="pill st-absence">Absent</span><span class="pill">Not signed up</span>
         <span class="spacer"></span><span class="small muted">Change a status with its dropdown. Hover it to see the spec they signed up as.</span>
       </div>
+      ${tagRow}
       <div class="row role-legend">
         ${ROLES.map(r => roleIcon(r, `${ROLE_ONE[r]} <b>${count(r)}</b>`)).join('')}
         <span class="small muted">· <span class="spec-cell off" style="margin:0">+ off-spec</span> = other specs the player signed up with this week, or their Off-spec on the Players tab</span>
@@ -1721,6 +1731,7 @@ function viewPlayers() {
     <button class="btn primary" data-act="addPlayer">＋ New player</button>
   </div>
   ${teamOverview()}
+  ${vacationCard()}
   <div class="card table-wrap">
   ${list.length ? `<table>
     <thead><tr><th title="Role of the main spec">Role</th><th>Character</th><th>Discord</th><th>Class</th><th>Spec</th><th title="Other specs the player can play. Click to turn on or off – several are allowed. Auto-fill can place the player on them instead of the bench, in 10, 20 and 40-man">Off-specs</th><th title="The player's 20-man team and 10-man team – pick one or both. A wish, not a rule: auto-fill may move them if the composition needs it (weighted by Team preference in Settings). Players marked Prio always stay on their team.">Teams</th><th>Prio</th><th>Active</th><th>Notes</th><th>Attendance</th><th title="Points from Warcraft Logs (boss kills + bench), see the Attendance tab">Points</th><th title="Average Warcraft Logs parse over all logged raids">Avg parse</th><th></th></tr></thead>
@@ -1958,6 +1969,7 @@ function closeModal(result) {
   if (m) m.res(result);
 }
 function renderModal(d, m) {
+  if (m.kind === 'tagMissing') { d.innerHTML = tagMissingDialog(m); return; }
   const field = m.kind === 'prompt' ? `<input type="text" id="modal-input" value="${esc(m.value)}" style="width:100%">`
     : m.kind === 'text' ? `<textarea id="modal-input" readonly>${esc(m.value)}</textarea>` : '';
   const buttons = m.kind === 'text'
@@ -2833,6 +2845,176 @@ async function postToHook(hook, content, file, noTags) {
   }
 }
 
+// ---------- Ferie (Players-fanen) og "Tag missing signups" (Availability) ----------
+// Ferie gemmes på spilleren: p.away = [{ id, from, to, note }] (datoer inkl. første og sidste dag).
+const awayOn = (p, date) => ((p && p.away) || []).find(a => a.from <= date && date <= a.to);
+const awaySpan = a => (a.from === a.to ? fmtDay(a.from) : `${fmtDay(a.from)} – ${fmtDay(a.to)}`);
+const AWAY = { month: '', p: '', from: '', to: '', note: '' }; // det viste i kalenderen og formularen (gemmes ikke)
+const isRaidDate = date => {
+  const w = S.weeks[resetOf(date)];
+  return w ? w.days.some(d => d.date === date) : S.settings.raids.some(t => +t.day === parseIso(date).getDay());
+};
+function vacationCard() {
+  const now = today();
+  const month = AWAY.month || now.slice(0, 7);
+  const first = month + '-01';
+  const start = addDays(first, -((parseIso(first).getDay() + 6) % 7)); // mandag først
+  const players = Object.values(S.players).sort((a, b) => a.name.localeCompare(b.name));
+  const cells = [];
+  for (let k = start; k.slice(0, 7) <= month || cells.length % 7; k = addDays(k, 1)) {
+    const away = players.filter(p => p.active !== false && awayOn(p, k));
+    const sel = AWAY.from && k >= AWAY.from && k <= (AWAY.to || AWAY.from);
+    cells.push(`<button class="vac-day ${k.slice(0, 7) === month ? '' : 'other'} ${k === now ? 'now' : ''} ${isRaidDate(k) ? 'raid' : ''} ${sel ? 'sel' : ''}" data-act="awayDay" data-date="${k}" title="${esc(fmtDay(k) + (isRaidDate(k) ? ' · raid day' : '') + (away.length ? ' · ' + away.map(p => p.name).join(', ') : ''))}">
+      <span class="vac-num">${+k.slice(8)}${isRaidDate(k) ? '<i>raid</i>' : ''}</span>
+      ${away.slice(0, 4).map(p => `<span class="vac-name" style="--cls:${clsColor(p.cls)}">${esc(p.name)}</span>`).join('')}${away.length > 4 ? `<span class="small muted">+${away.length - 4} more</span>` : ''}</button>`);
+  }
+  const list = players.flatMap(p => (p.away || []).filter(a => a.to >= now).map(a => ({ p, a }))).sort((x, y) => x.a.from.localeCompare(y.a.from) || x.p.name.localeCompare(y.p.name));
+  return `<section class="card" id="vacation">
+    <div class="row"><h3 style="margin:0">🏖 Vacation</h3><span class="small muted">Players on vacation are not tagged by <b>Tag missing signups</b> on the Raids tab.</span></div>
+    <div class="row vac-form">
+      <select data-chg="awayField" data-f="p"><option value="">Choose player…</option>${players.filter(p => p.active !== false).map(p => `<option value="${esc(p.id)}" ${p.id === AWAY.p ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      <label>First day <input type="date" value="${AWAY.from}" data-chg="awayField" data-f="from"></label>
+      <label>Last day <input type="date" value="${AWAY.to}" min="${AWAY.from}" data-chg="awayField" data-f="to"></label>
+      <input type="text" placeholder="Note (optional)" maxlength="80" value="${esc(AWAY.note)}" data-chg="awayField" data-f="note">
+      <button class="btn primary" data-act="awayAdd">Add vacation</button>
+      <span class="small muted">Or click the first and the last day in the calendar.</span>
+    </div>
+    <div class="vac-cols">
+      <div>
+        <div class="row vac-head"><button class="btn small" data-act="awayMonth" data-d="-1" title="Previous month">‹</button>
+          <b>${parseIso(first).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</b>
+          <button class="btn small" data-act="awayMonth" data-d="1" title="Next month">›</button>
+          ${month === now.slice(0, 7) ? '' : '<button class="btn small ghost" data-act="awayMonth" data-d="0">This month</button>'}</div>
+        <div class="vac-grid">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => `<span class="vac-wd">${x}</span>`).join('')}${cells.join('')}</div>
+      </div>
+      <div><div class="label">Now and coming up</div>
+        ${list.length ? list.map(({ p, a }) => `<div class="vac-item"><b style="color:${clsColor(p.cls)}">${esc(p.name)}</b><span class="spacer"></span><button class="link danger" data-act="awayDel" data-p="${esc(p.id)}" data-id="${esc(a.id)}">Remove</button>
+          <div class="small muted">${esc(awaySpan(a))}${a.note ? ' · ' + esc(a.note) : ''}</div></div>`).join('') : '<p class="small muted">Nobody has vacation planned.</p>'}</div>
+    </div>
+  </section>`;
+}
+Object.assign(ACT, {
+  awayMonth(d) {
+    if (d.d === '0') AWAY.month = '';
+    else { const x = parseIso((AWAY.month || today().slice(0, 7)) + '-01'); x.setMonth(x.getMonth() + +d.d); AWAY.month = isoDate(x).slice(0, 7); }
+    render();
+  },
+  awayDay(d) { // første klik = første dag, andet klik = sidste dag
+    if (AWAY.from && !AWAY.to && d.date >= AWAY.from) AWAY.to = d.date; else { AWAY.from = d.date; AWAY.to = ''; }
+    render();
+  },
+  awayAdd() {
+    const p = S.players[AWAY.p];
+    if (!p) return toast('Choose a player first');
+    if (!AWAY.from) return toast('Choose the first day');
+    const a = { id: uid(), from: AWAY.from, to: AWAY.to || AWAY.from, note: AWAY.note.trim() };
+    if (a.to < a.from) return toast('The last day is before the first day');
+    p.away = (p.away || []).concat(a).sort((x, y) => x.from.localeCompare(y.from));
+    const hit = date => date && date >= today() && date >= a.from && date <= a.to;
+    const inRaids = [S.weeks, S.forty.weeks].flatMap(b => Object.values(b)).flatMap(w => w.raids).filter(r => !r.done && (hit(r.date) || hit(r.cont)) && r.roster.some(e => e.p === p.id));
+    Object.assign(AWAY, { p: '', from: '', to: '', note: '' });
+    commit(`${p.name}: vacation ${awaySpan(a)}`);
+    toast(inRaids.length ? `Vacation saved. Note: ${p.name} is still in the roster for ${inRaids.map(r => `${r.name} (${fmtDay(r.date)})`).join(', ')}` : `Vacation saved for ${p.name}`);
+  },
+  awayDel(d) {
+    const p = S.players[d.p], a = p && (p.away || []).find(x => x.id === d.id);
+    if (!a) return;
+    p.away = p.away.filter(x => x !== a);
+    commit(`${p.name}: vacation ${awaySpan(a)} removed`);
+  },
+  goVacation() {
+    UI.tab = 'players'; history.replaceState(null, '', '#players'); render();
+    $('vacation').scrollIntoView({ block: 'start' });
+  },
+  // Hent de nyeste signups først, så ingen tagges, fordi siden er et par minutter bagud
+  async tagMissing() {
+    if (!S.settings.discordHook) {
+      if (await ask('Discord is not connected yet. Paste the webhook for the #roster channel in Settings → Discord. Open Settings now?', 'Open Settings', false)) ACT.goDiscordSettings();
+      return;
+    }
+    if (UI.tagBusy) return;
+    UI.tagBusy = true; render();
+    const wid = UI.wid;
+    try {
+      for (let n = 0; RH.busy[wid] && n < 60; n++) await new Promise(r => setTimeout(r, 500));
+      await rhSyncWeek(wid, false);
+    } finally { UI.tagBusy = false; render(); }
+    if (UI.modal || UI.imp) return;
+    const dates = await openModal({ kind: 'tagMissing', wid, off: new Set() });
+    if (!dates || !dates.length) return;
+    let n = 0;
+    try {
+      for (const date of dates) {
+        const x = missingDays(wid).find(y => y.date === date);
+        if (!x || !x.tag.length) continue;
+        toast('Posting to Discord…');
+        for (const m of missingMessages(x)) await postToHook(S.settings.discordHook, m);
+        const day = S.weeks[wid].days.find(y => y.date === date); // S kan være skiftet ud imens
+        if (day) day.reminded = Date.now();
+        n += x.tag.length;
+        commit(`${fmtDay(date)}: ${x.tag.length} player${x.tag.length === 1 ? "" : "s"} without a signup tagged on Discord`);
+      }
+      toast(n ? 'Posted on Discord ✓' : 'Nobody is missing a signup any more');
+    } catch (e) { toast(`Could not post on Discord: ${e.message}`); }
+  },
+  tagSend() {
+    const m = UI.modal;
+    closeModal(missingDays(m.wid).filter(x => x.tag.length && !m.off.has(x.date)).map(x => x.date));
+  },
+});
+Object.assign(CHG, {
+  awayField(d, el) {
+    AWAY[d.f] = el.value;
+    if (d.f === 'from' && AWAY.to && AWAY.to < AWAY.from) AWAY.to = '';
+    if (d.f === 'from' && el.value) AWAY.month = el.value.slice(0, 7);
+    if (d.f === 'from' || d.f === 'to') render();
+  },
+  tagDay(d, el) { if (el.checked) UI.modal.off.delete(d.date); else UI.modal.off.add(d.date); renderDialog(); },
+});
+
+// Hvem mangler signup? Kun dage fra i dag og frem. "Absent" er også et svar, så de tagges ikke.
+function missingDays(wid) {
+  const w = S.weeks[wid];
+  return ((w && w.days) || []).filter(d => d.date >= today()).map(d => {
+    // Er der lavet et signup til dagen? Ellers må ingen tagges (fx en uge, hvor der kun er raid mandag)
+    const made = !!((d.events || []).length || d.eventId || (d.signups || []).length);
+    const has = new Set(daySignups(d).map(s => s.p));
+    const miss = Object.values(S.players).filter(p => !has.has(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+    const act = miss.filter(p => p.active !== false);
+    const free = act.filter(p => !awayOn(p, d.date));
+    return {
+      date: d.date, day: d, time: dayTime(wid, d.date), made, reminded: d.reminded || 0,
+      tag: made ? free.filter(p => isDiscordId(p.id)) : [], noId: free.filter(p => !isDiscordId(p.id)),
+      away: act.filter(p => awayOn(p, d.date)), inactive: miss.length - act.length,
+    };
+  });
+}
+// Én besked pr. dag, med link til signup-kanalen. Deles op, så den holder sig under Discords grænser.
+function missingMessages(x) {
+  const chans = [...new Set((x.day.events || []).map(e => e.channelId).filter(isDiscordId))].map(c => `<#${c}>`);
+  const head = `🔔 **Signup missing for ${fmtDay(x.date)} ${x.time}**\nPlease sign up${chans.length ? ' in ' + chans.join(' or ') : ''} – also if you can't make it, then choose Absence.`;
+  const out = [];
+  for (let i = 0; i < x.tag.length; i += 60) out.push((i ? '' : head + '\n') + x.tag.slice(i, i + 60).map(p => `<@${p.id}>`).join(' '));
+  return out;
+}
+function tagMissingDialog(m) {
+  const days = missingDays(m.wid);
+  const names = list => esc(list.map(p => p.name).join(', '));
+  const n = new Set(days.filter(x => !m.off.has(x.date)).flatMap(x => x.tag.map(p => p.id))).size;
+  return `<div class="dialog"><h3>Tag missing signups</h3>
+    <p class="small muted" style="margin-top:0">Posts in the channel of the webhook (#roster) and tags the players below.</p>
+    ${RH.err[m.wid] ? `<p class="small warn-text">Raid-Helper could not be read just now, so somebody may have signed up already.</p>` : ''}
+    ${days.map(x => !x.made ? `<div class="tag-day muted"><b>${esc(fmtDay(x.date))}</b> · no signup made for this day, so nobody is tagged</div>` : `<div class="tag-day">
+      <label><input type="checkbox" data-chg="tagDay" data-date="${x.date}" ${x.tag.length && !m.off.has(x.date) ? 'checked' : ''} ${x.tag.length ? '' : 'disabled'}> <b>${esc(fmtDay(x.date))}</b> · ${x.tag.length ? `${x.tag.length} to tag` : 'nobody to tag'}</label>
+      ${x.reminded ? `<div class="small warn-text">Already tagged ${ago(x.reminded)}.</div>` : ''}
+      ${x.tag.length ? `<div class="small">${names(x.tag)}</div>` : ''}
+      ${x.away.length ? `<div class="small muted">🏖 On vacation, not tagged: ${names(x.away)}</div>` : ''}
+      ${x.noId.length ? `<div class="small muted">Added by hand, cannot be tagged: ${names(x.noId)}</div>` : ''}
+      ${x.inactive ? `<div class="small muted">Inactive, not tagged: ${x.inactive}</div>` : ''}
+    </div>`).join('')}
+    <div class="actions"><button class="btn" data-act="modalCancel">Cancel</button><button class="btn primary" data-act="tagSend" ${n ? '' : 'disabled'}>Tag ${n} player${n === 1 ? '' : 's'}</button></div></div>`;
+}
+
 // ---------- Hover-kort med spillerens note ----------
 function noteCard() {
   let el = $('note-card');
@@ -3481,7 +3663,7 @@ function discordCard() {
   const hook = S.settings.discordHook || '';
   return `<div class="card">
     <h3 style="margin-bottom:6px">Discord</h3>
-    <p class="small muted" style="margin:0 0 10px">At the bottom of the Raids page: <b>📣 Send announcement to raiders</b> tags the players in the rosters, raid by raid, and <b>📸 Post screenshot of setups</b> posts the image of the setups.
+    <p class="small muted" style="margin:0 0 10px">At the bottom of the Raids page: <b>📣 Send announcement to raiders</b> tags the players in the rosters, raid by raid, and <b>📸 Post screenshot of setups</b> posts the image of the setups. In Availability, <b>🔔 Tag missing signups</b> tags active players without a signup.
       It needs a webhook for the channel to post in, <b>#roster</b>: in Discord, right-click <b>#roster</b> → <b>Edit Channel → Integrations → Webhooks → New Webhook</b> → <b>Copy Webhook URL</b>, and paste it here.
       It is saved in the shared database that only officers can read. Anyone with the address can post in the channel, so do not share it.</p>
     <div class="kv">
